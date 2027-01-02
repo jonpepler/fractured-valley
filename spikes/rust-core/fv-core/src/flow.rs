@@ -175,6 +175,100 @@ impl PartialEq for Exposure { fn eq(&self, _: &Exposure) -> bool { true } }
 impl Eq for Exposure {}
 impl core::hash::Hash for Exposure { fn hash<H: core::hash::Hasher>(&self, _: &mut H) {} }
 
+/// What a block's cells give the flow ([`Measure::block`]): its open cells'
+/// mean temperature, mK, its open cells (a bit each), the gas it holds
+/// beyond what fits (as a volume, mL), its fuel beds' drag, 1/m × 1000 (see
+/// [`bed_drag`]), and the leaves' own, by layer from the bottom, as
+/// [`leaf_fade`] counts it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Gathered { pub temp: i64, pub mask: u64, pub over: i64, pub drag: i64, pub leaf: [i64; FR] }
+
+/// What a flow's cells are measured against (its first cell in the box, `o`).
+pub struct Measure<'a> {
+    w: &'a World,
+    o: [usize; 3],
+    /// A cell's volume of fresh air, µg.
+    fresh: i64,
+    /// A generated world: the background each cell is measured against
+    /// ([`crate::gen::Generator::quiet_gas`], what the generator makes of
+    /// its matter), measured once per height for open air (a whole cell
+    /// of gas room, no water: most cells), and per cell for the rest.
+    air_bg: Vec<(i64, i64)>,
+}
+
+impl<'a> Measure<'a> {
+    /// For a flow of `cz` blocks' height.
+    pub fn new(w: &'a World, o: [usize; 3], cz: usize) -> Measure<'a> {
+        let mut m = Measure { w, o, fresh: crate::substance::FRESH_AIR.iter().map(|m| m.0).sum(), air_bg: Vec::new() };
+        if let Some(g) = w.gen.as_ref() {
+            let z0 = g.corner[2] as i64 * crate::world::B as i64;
+            m.air_bg = (0..cz * FR).map(|lz| {
+                let (t, mass) = g.gen.quiet_gas(crate::substance::CELL_VOLUME_ML, false, z0 + (o[2] + lz) as i64);
+                m.gas(t.0, mass, crate::substance::CELL_VOLUME_ML, w.reference(o[2] + lz / FR * FR))
+            }).collect();
+        }
+        m
+    }
+
+    /// The background's open air at each height of the flow (none but in a
+    /// generated world): its temperature and the gas beyond what fits.
+    pub fn air(&self) -> &[(i64, i64)] { &self.air_bg }
+
+    /// A cell's gas measured against the reference air `(t_ref, fresh_ref)`
+    /// of a cell's gas room of `ml` mL: its temperature (at least 1 mK) and
+    /// the gas beyond what fits at it, as millilitres of fresh air.
+    #[inline]
+    fn gas(&self, t: i64, mass: i64, ml: i64, (t_ref, fresh_ref): (crate::units::Temperature, i64)) -> (i64, i64) {
+        // Gas below 0 K is impossible (`World::first_impossible`): a
+        // debug build stops here. Under 1 mK it is measured at 1 mK.
+        debug_assert!(t >= 0 || mass == 0, "flow measured gas at {t} mK: an impossible state (see first_impossible)");
+        let t = t.max(1);
+        let fits = crate::units::div_i128(fresh_ref as i128 * ml as i128 * t_ref.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
+        (t, (mass - fits) * crate::substance::CELL_VOLUME_ML / self.fresh.max(1))
+    }
+
+    /// Block (x, y, z) of the flow, its cells given by `cell(x, y, z)` (cells of the box).
+    #[inline]
+    pub fn block<F: Fn(usize, usize, usize) -> crate::cell::Cell>(&self, [x, y, z]: [usize; 3], cell: &F) -> Gathered {
+        let (w, o) = (self.w, self.o);
+        let bgen = w.gen.as_ref().map(|g| (&g.gen, g.corner[2] as i64 * crate::world::B as i64));
+        let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
+        let mut leaf = [0i64; FR];
+        let rf = if w.gen.is_some() { w.reference(o[2] + z * FR) } else { (w.ambient, self.fresh) };
+        // A generated world: each cell is also measured as its background,
+        // and the block counts only how far it is off that, as the coarse
+        // flow does, so still background air stays still when refined (it
+        // isn't all at the lapse-rate air's temperature and humidity:
+        // ground, its pores and the air in grass differ).
+        let (mut bsum, mut bover, mut mask) = (0i64, 0i64, 0u64);
+        for d in 0..FR3 as usize {
+            let (cx_, cy_, cz_) = (o[0] + x * FR + d % FR, o[1] + y * FR + d / FR % FR, o[2] + z * FR + d / (FR * FR));
+            let c = &cell(cx_, cy_, cz_);
+            if crate::transport::carries(c, &w.subs) { mask |= 1 << d }
+            if !c.permeable(&w.subs) { continue }
+            dr += bed_drag(c, &w.subs);
+            leaf[d / (FR * FR)] += leaf_drag(c, &w.subs);
+            let ml = c.gas_volume_ml(&w.subs);
+            let (t, ov) = self.gas(c.gas_temperature().0, c.gas_mass().0, ml, rf);
+            sum += t;
+            cnt += 1;
+            over += ov;
+            if let Some((g, z0)) = bgen {
+                let water = c.open_water();
+                let (tb, ob) = if !water && ml == crate::substance::CELL_VOLUME_ML { self.air_bg[cz_ - o[2]] } else { let (t, m) = g.quiet_gas(ml, water, z0 + cz_ as i64); self.gas(t.0, m, ml, rf) };
+                bsum += tb;
+                bover += ob;
+            }
+        }
+        let temp = if cnt == 0 { w.ambient.0 } else if bgen.is_some() {
+            // Against its own background, as if that were the ambient.
+            (sum - bsum) / cnt + w.ambient.0
+        } else { sum / cnt };
+        // (At most 16 bits a layer, as the coarse level and the shader keep it.)
+        Gathered { temp, mask, over: over - bover, drag: dr / FR3, leaf: leaf.map(|l| layer(l.min(0xffff), FR * FR)) }
+    }
+}
+
 /// Where a windowed [`Flow`] sits and what is beyond its sides: the box's
 /// own edges (wind, closed floor, free top) where it reaches them, and
 /// elsewhere the coarse flow, as a boundary condition (its velocity across
@@ -267,6 +361,36 @@ impl Flow {
             }
         }}
         seed
+    }
+
+    /// What the flow keeps while its blocks' open cells (`masks`) stay as
+    /// they are: how exposed each block is to the wind ([`Flow::expose_seed`]:
+    /// in a window, as exposed as the coarse level is beyond its sides, top
+    /// and floor inside the box), and the pressure solve's coarse correction.
+    /// Each worked out again only when those, or that, have changed.
+    fn derive(&mut self, masks: &[u64], open: &[bool], area: &[[i64; 6]]) {
+        let n = [self.cx, self.cy, self.cz];
+        let ci = |x: usize, y: usize, z: usize| (z * n[1] + y) * n[0] + x;
+        let open_floor = self.edge.as_ref().is_some_and(|e| !e.domain[4]);
+        let seed = self.expose_seed(open, area, open_floor);
+        if self.exposure.key.0 != masks || self.exposure.key.1 != seed || self.exposure.dist.len() != masks.len() {
+            let dist = exposure(&seed, open, area, n, &ci);
+            self.exposure = Exposure { key: (masks.to_vec(), seed), dist };
+        }
+        if self.agg.key != masks || self.agg.len() == 0 {
+            self.agg = build_aggregates(open, area, n, open_floor, &ci);
+            self.agg.key = masks.to_vec();
+        }
+    }
+
+    /// [`Flow::derive`] from the masks alone, for a port of the step: it
+    /// reads `exposure` and `agg` then.
+    pub fn derive_from(&mut self, masks: &[u64]) {
+        let n = [self.cx, self.cy, self.cz];
+        let open_floor = self.edge.as_ref().is_some_and(|e| !e.domain[4]);
+        let open: Vec<bool> = masks.iter().map(|&m| m != 0).collect();
+        let area = self.per_block(&self.coordinates(), |_, x, y, z| open_area(masks, n, [x, y, z], open_floor));
+        self.derive(masks, &open, &area);
     }
 
     /// The coarse flow across the + face of block `p` (window blocks) along `axis`.
@@ -410,70 +534,10 @@ impl Flow {
         // Each block's (x, y, z), so the loops below needn't divide for it.
         let xyz = self.coordinates();
         // Wind: this tick's, as `tick_wind` left it.
-        // Gather each block's mean temperature over its open cells, openness,
-        // and how much gas it holds beyond what fits (as a volume, mL), and
-        // the drag of the fuel beds in it, 1/m × 1000 (see `bed_drag`).
-        let fresh: i64 = crate::substance::FRESH_AIR.iter().map(|m| m.0).sum();
-        // A cell's gas measured against the reference air `(t_ref, fresh_ref)`
-        // of a cell's gas room of `ml` mL: its temperature (at least 1 mK) and
-        // the gas beyond what fits at it, as millilitres of fresh air.
-        let measure = |t: i64, mass: i64, ml: i64, (t_ref, fresh_ref): (crate::units::Temperature, i64)| -> (i64, i64) {
-            // Gas below 0 K is impossible (`World::first_impossible`): a
-            // debug build stops here. Under 1 mK it is measured at 1 mK.
-            debug_assert!(t >= 0 || mass == 0, "flow measured gas at {t} mK: an impossible state (see first_impossible)");
-            let t = t.max(1);
-            let fits = crate::units::div_i128(fresh_ref as i128 * ml as i128 * t_ref.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
-            (t, (mass - fits) * crate::substance::CELL_VOLUME_ML / fresh.max(1))
-        };
-        // A generated world: the background each cell is measured against
-        // ([`crate::gen::Generator::quiet_gas`], what the generator makes of
-        // its matter), measured once per height for open air (a whole cell
-        // of gas room, no water: most cells), and per cell for the rest.
-        let bgen = w.gen.as_ref().map(|g| (&g.gen, g.corner[2] as i64 * crate::world::B as i64));
-        let air_bg: Vec<(i64, i64)> = match bgen {
-            Some((g, z0)) => (0..cz * FR).map(|lz| {
-                let (t, m) = g.quiet_gas(crate::substance::CELL_VOLUME_ML, false, z0 + (o[2] + lz) as i64);
-                measure(t.0, m, crate::substance::CELL_VOLUME_ML, w.reference(o[2] + lz / FR * FR))
-            }).collect(),
-            None => Vec::new(),
-        };
-        let gathered = self.per_block(&xyz, |_, x, y, z| {
-            let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
-            // (The leaves' own, by layer from the bottom, as [`leaf_fade`] counts it.)
-            let mut leaf = [0i64; FR];
-            let rf = if w.gen.is_some() { w.reference(o[2] + z * FR) } else { (w.ambient, fresh) };
-            // A generated world: each cell is also measured as its background,
-            // and the block counts only how far it is off that, as the coarse
-            // flow does, so still background air stays still when refined (it
-            // isn't all at the lapse-rate air's temperature and humidity:
-            // ground, its pores and the air in grass differ).
-            let (mut bsum, mut bover, mut mask) = (0i64, 0i64, 0u64);
-            for d in 0..FR3 as usize {
-                let (cx_, cy_, cz_) = (o[0] + x * FR + d % FR, o[1] + y * FR + d / FR % FR, o[2] + z * FR + d / (FR * FR));
-                let c = &cell(cx_, cy_, cz_);
-                if crate::transport::carries(c, &w.subs) { mask |= 1 << d }
-                if !c.permeable(&w.subs) { continue }
-                dr += bed_drag(c, &w.subs);
-                leaf[d / (FR * FR)] += leaf_drag(c, &w.subs);
-                let ml = c.gas_volume_ml(&w.subs);
-                let (t, ov) = measure(c.gas_temperature().0, c.gas_mass().0, ml, rf);
-                sum += t;
-                cnt += 1;
-                over += ov;
-                if let Some((g, z0)) = bgen {
-                    let water = c.open_water();
-                    let (tb, ob) = if !water && ml == crate::substance::CELL_VOLUME_ML { air_bg[cz_ - o[2]] } else { let (t, m) = g.quiet_gas(ml, water, z0 + cz_ as i64); measure(t.0, m, ml, rf) };
-                    bsum += tb;
-                    bover += ob;
-                }
-            }
-            let temp = if cnt == 0 { w.ambient.0 } else if bgen.is_some() {
-                // Against its own background, as if that were the ambient.
-                (sum - bsum) / cnt + w.ambient.0
-            } else { sum / cnt };
-            // (At most 16 bits a layer, as the coarse level and the shader keep it.)
-            (temp, mask, over - bover, dr / FR3, leaf.map(|l| layer(l.min(0xffff), FR * FR)))
-        });
+        // Each block's mean temperature over its open cells, openness, how
+        // much gas it holds beyond what fits, drag and leaves ([`Measure`]).
+        let measure = Measure::new(w, o, cz);
+        let gathered = self.per_block(&xyz, |_, x, y, z| { let g = measure.block([x, y, z], &cell); (g.temp, g.mask, g.over, g.drag, g.leaf) });
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         // A block is open if air is carried through any of its cells; each
         // of its faces lets air through its open part, so it carries its
@@ -482,15 +546,7 @@ impl Flow {
         let masks: Vec<u64> = gathered.iter().map(|g| g.1).collect();
         let open: Vec<bool> = masks.iter().map(|&m| m != 0).collect();
         let area: Vec<[i64; 6]> = self.per_block(&xyz, |_, x, y, z| open_area(&masks, [cx, cy, cz], [x, y, z], open_floor));
-        // How exposed each block is to the wind ([`Flow::expose_seed`]: in a
-        // window, as exposed as the coarse level is beyond its sides, top
-        // and floor inside the box), worked out again only when the cells'
-        // openness or that has changed.
-        let seed = self.expose_seed(&open, &area, open_floor);
-        if self.exposure.key.0 != masks || self.exposure.key.1 != seed || self.exposure.dist.len() != masks.len() {
-            let dist = exposure(&seed, &open, &area, [cx, cy, cz], &|x, y, z| self.ci(x, y, z));
-            self.exposure = Exposure { key: (masks.clone(), seed), dist };
-        }
+        self.derive(&masks, &open, &area);
         let exposed: Vec<i64> = self.exposure.dist.iter().map(|&d| EXPOSED[d as usize]).collect();
         let over_ml: Vec<i64> = gathered.iter().map(|g| g.2).collect();
         let drag: Vec<i64> = gathered.iter().map(|g| g.3).collect();
@@ -603,12 +659,6 @@ impl Flow {
         // block's value from its neighbours' as the solve has them.
         for (i, o) in open.iter().enumerate() { if !o { p[i] = 0 } }
         let colours = colours_of(&xyz, &open);
-        if self.agg.key != masks || self.agg.len() == 0 {
-            let (ccx, ccy) = (cx, cy);
-            let agg = build_aggregates(&open, &area, [cx, cy, cz], open_floor, &|x, y, z| (z * ccy + y) * ccx + x);
-            self.agg = agg;
-            self.agg.key = masks.clone();
-        }
         let gs = |i: usize, p: &[i64]| -> i64 {
             let [x, y, z] = xyz[i].map(|v| v as usize);
             // Σ k·(p_j − p_i) = div over the faces, each face weighted

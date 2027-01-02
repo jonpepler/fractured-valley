@@ -44,6 +44,8 @@ pub struct Side {
     pub t_skin: Temperature,
     pub gas_ml: i64,
     pub permeable: bool,
+    /// A body stands in it ([`Cell::shut`]): nothing is carried through.
+    pub shut: bool,
     /// Conductance of half the cell (centre to face).
     pub half: Conductance,
     /// Gas beyond what fits at this temperature (pushed out).
@@ -124,6 +126,9 @@ pub const ENTRAINMENT_PERMILLE: i64 = 100;
 /// Thermal conductivity of liquid water, mW/(m·K) (0.59 W/(m·K) at 20 °C:
 /// e.g. Incropera, Fundamentals of Heat and Mass Transfer, table A.6).
 pub const WATER_CONDUCTIVITY: i64 = 590;
+/// Ice's, mW/(m·K) (2.24 W/(m·K): Essery 2015, Geosci. Model Dev. 8, 3867,
+/// table 1); a part-frozen puddle's layer mixes the two by mass.
+pub const ICE_CONDUCTIVITY: i64 = 2_240;
 /// Thermal conductivity of still air, mW/(m·K).
 pub const AIR_CONDUCTIVITY: i64 = 26;
 /// Film coefficient where a solid surface meets air: ~15 W/(m²·K) over one
@@ -162,8 +167,10 @@ pub fn side_ref(c: &Cell, subs: &[Substance], ambient: Temperature, fresh: i64, 
     // k × face / (depth / 2): mW/(m·K) × mm² / µm is 10³ µW/K. Depth in µm
     // is the water's µg over the face's mm² (1 mm over 1 mm² is 1 mg).
     let water_g = if wet {
-        let half_um = (c.water.0 / (2 * FACE_MM2)).max(500);
-        div_i128(WATER_CONDUCTIVITY as i128 * FACE_MM2 as i128 * 1_000, half_um as i128) as i64
+        let all = c.water.0 + c.ice.0;
+        let half_um = (all / (2 * FACE_MM2)).max(500);
+        let k = div_i128(WATER_CONDUCTIVITY as i128 * c.water.0 as i128 + ICE_CONDUCTIVITY as i128 * c.ice.0 as i128, all.max(1) as i128);
+        div_i128(k * FACE_MM2 as i128 * 1_000, half_um as i128) as i64
     } else { 0 };
     let t_skin = c.surface_temperature(subs);
     let gas_ml = c.gas_volume_ml(subs);
@@ -198,7 +205,7 @@ pub fn side_ref(c: &Cell, subs: &[Substance], ambient: Temperature, fresh: i64, 
     Side {
         flame_t, flame_heat, flame_fill, fuel_g, wet, water_g,
         reached: if crate::chem::fine_fuel(c, subs) && t_skin < crate::chem::IGNITION { c.front as i64 * 1_000 / crate::cell::FRONT_FULL as i64 } else { 1_000 },
-        t, t_cond, t_skin, gas_ml, permeable: c.permeable(subs),
+        t, t_cond, t_skin, gas_ml, permeable: c.permeable(subs), shut: c.shut(),
         // k × face / half an edge = k·L²/(L/2) = 2·k·L: k [mW/(m·K)] × L [mm]
         // is µW/K (200·k at 10 cm).
         half: Conductance(k * 2 * CELL_MM),
@@ -631,8 +638,11 @@ pub fn diffuse_brick(w: &World, p: &Prepared, b: usize, out: &mut [Cell], tally:
         // While a neighbour's flame leans over this cell's fuel, the fuel
         // sits in flame gas, not its own cooler air: for that share of the
         // time, take back the cooling its own air would have given it (the
-        // reaction step cools it fully against its own air).
-        if my.fuel_g > 0 && my.t_skin > my.t {
+        // reaction step cools it fully against its own air). Fuel that air blows through only: a
+        // log's surface isn't cooled by the air in its pores, which goes with its core. (Taken from
+        // that all the same, a burning log's core paid 20 J a tick to its hotter surface, and after
+        // an hour lay at −200 °C under it.)
+        if my.permeable && my.fuel_g > 0 && my.t_skin > my.t {
             let mut lean = 0;
             for axis in 0..2 { for dir in [-1i64, 1] {
                 if let Neighbour::Inside(_) = w.neighbour(x, y, z, axis, dir) {
@@ -832,10 +842,14 @@ pub fn advect_air(world: &World) -> Vec<Air> {
 }
 
 /// Whether air is carried into and out of a cell: it lets air through and
-/// has room for some. Open water filling its cell lets air over it but has
+/// has room for some, and no body stands in its way. Open water filling its cell lets air over it but has
 /// no room: air carried into it was stranded there (nothing carried it on).
 #[inline]
-pub fn carries(c: &Cell, subs: &[Substance]) -> bool { c.permeable(subs) && c.gas_volume_ml(subs) > 0 }
+pub fn carries(c: &Cell, subs: &[Substance]) -> bool { !c.shut() && airy(c, subs) }
+
+/// [`carries`], whether or not a body stands in it.
+#[inline]
+pub fn airy(c: &Cell, subs: &[Substance]) -> bool { c.permeable(subs) && c.open_volume_ml(subs) > 0 }
 
 /// One sub-step of carrying, given every cell's outflow share and air.
 pub fn advect_substep(world: &mut World, vel: &dyn FaceVelocity, steps: i64, total: &[u64], air: &[Air]) {

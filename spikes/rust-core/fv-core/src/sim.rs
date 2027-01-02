@@ -145,6 +145,8 @@ pub enum Impossible {
     StrandedHeat { at: [usize; 3], cell: crate::cell::Cell },
     /// The same in a coarse cell of the levels (by index): the µJ.
     StrandedCoarse { cell: usize, heat: i64 },
+    /// Lying snow, over a cell's face.
+    Snow(crate::snow::Pack),
 }
 
 /// Why an edit was refused ([`Sim::place`]).
@@ -170,13 +172,46 @@ pub enum Need<'a> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scheduled { pub tick: u64, pub peer: u16, pub seq: u32, pub command: Command }
 
-/// The levels' diffusion and carrying, done elsewhere (see [`Sim::level_hook`]).
+/// The levels' phases, done elsewhere (see [`Sim::level_hook`]): diffusion
+/// and carrying at least, the flow, the reaction and the light if it can.
 pub trait LevelPhases: Send {
+    /// The tick's diffusion, flow, carrying (in as few sub-steps as the flow
+    /// allows, at most `most`) and reaction together, if it can: whether it
+    /// did. If not, everything must be as it was, and the sim asks for them
+    /// one by one. `windows_changed`: before carrying the coarse level needs
+    /// the flow, on a coarse step's first tick
+    /// ([`crate::levels::Levels::window_fluxes_again`], left to the sim).
+    fn whole(&mut self, _lv: &mut crate::levels::Levels, _w: &mut World, _flow: &mut Flow, _windows_changed: bool, _most: i64) -> bool { false }
     /// As [`crate::levels::Levels::diffuse`].
     fn diffuse(&mut self, lv: &mut crate::levels::Levels, w: &mut World, vel: &dyn crate::transport::FaceVelocity);
+    /// The same, and then the tick's flow (as [`Sim::flow_levels`] runs it)
+    /// if it can. Whether it did: if not, the sim runs the flow itself.
+    fn diffuse_and_flow(&mut self, lv: &mut crate::levels::Levels, w: &mut World, flow: &mut Flow) -> bool {
+        self.diffuse(lv, w, flow);
+        false
+    }
     /// As [`crate::levels::Levels::advect`], in `steps` sub-steps.
     fn advect(&mut self, lv: &mut crate::levels::Levels, w: &mut World, vel: &dyn crate::transport::FaceVelocity, steps: i64);
+    /// The same, and then the tick's reaction ([`chem::react_in`]) if it can.
+    /// Whether it did: if not, the sim runs the reaction itself.
+    fn advect_and_react(&mut self, lv: &mut crate::levels::Levels, w: &mut World, vel: &dyn crate::transport::FaceVelocity, steps: i64) -> bool {
+        self.advect(lv, w, vel, steps);
+        false
+    }
+    /// The tick's light in the windows' boxes (made from `w` as it stands),
+    /// all of them: each box and its light exactly as [`rad::radiate_by`]
+    /// leaves them, by the packet method. Whether it did: if not (and then
+    /// nothing is changed), the sim works them out itself.
+    fn light(&mut self, lv: &crate::levels::Levels, w: &World, sky: &Sky, windows: &mut [WindowLight]) -> bool {
+        let _ = (lv, w, sky, windows);
+        false
+    }
 }
+
+/// One window's box and its light, before the light is worked out
+/// ([`Sim::window_lights`]): the box's first brick in the world, the box,
+/// and last tick's light.
+pub struct WindowLight<'a> { pub window: [[i32; 3]; 2], pub world: &'a mut World, pub light: &'a mut Light }
 
 
 pub struct Sim {
@@ -234,7 +269,8 @@ pub struct Sim {
     /// With the levels: replaces their diffusion and carrying
     /// ([`crate::levels::Levels::diffuse`], [`crate::levels::Levels::advect`]),
     /// e.g. with the GPU's. It must leave the world and the levels exactly
-    /// as those would.
+    /// as those would. It may do the flow and the reaction too
+    /// ([`LevelPhases::whole`]).
     pub level_hook: Option<Box<dyn LevelPhases>>,
     /// Replaces the flow's step (`Flow::step`, given the world as diffusion
     /// left it). It must leave the flow exactly as `step` would.
@@ -322,6 +358,10 @@ pub struct Sim {
     /// them in checkpoints (section `EXT1`) and folds them into
     /// [`Sim::hash`]. Empty: checkpoints and the hash as they always were.
     pub ext: std::collections::BTreeMap<u32, Vec<u8>>,
+    /// Lying snow ([`crate::snow`]), stepped by the weather and never by a
+    /// tick. `None` by default: checkpoints, totals and the hash as they
+    /// always were.
+    pub snow: Option<Box<crate::snow::Snow>>,
 }
 
 /// Wall-clock nanoseconds per phase, summed over the ticks stepped: commands,
@@ -397,7 +437,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, loaded_stranded: false, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), stand_ins: Vec::new(), ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, loaded_stranded: false, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), stand_ins: Vec::new(), ext: Default::default(), snow: None };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -443,6 +483,7 @@ impl Sim {
         assert!(self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.flow_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none() && self.tick_all_hook.is_none() && self.cells_hook.is_none(), "levels run on the CPU's own phases");
         self.world.sleep.enabled = false;
         self.world.wake_all();
+        for b in 0..coarse.len() { if coarse[b] { self.world.unfill_brick(b) } }
         let mut lv = Box::new(crate::levels::Levels::new(&self.world, p, coarse));
         if lv.p.sparse {
             lv.sparsify(&mut self.world);
@@ -674,6 +715,61 @@ impl Sim {
     /// One tick on two levels: the same phases in the same order, with the
     /// coarse level's step around every fourth (see [`crate::levels`]).
     fn step_levels(&mut self) {
+        let windows_changed = self.levels_before_diffuse();
+        let mut lv = self.levels.take().expect("levels");
+        let w = &mut self.world;
+        let whole = timed!(self, 0, self.level_hook.as_mut().is_some_and(|h| h.whole(&mut lv, w, &mut self.flow, windows_changed, self.advect_steps)));
+        let reacted = if whole { self.levels = Some(lv); true } else {
+            let flowed = timed!(self, 0, match self.level_hook.as_mut() {
+                Some(h) => h.diffuse_and_flow(&mut lv, w, &mut self.flow),
+                None => {
+                    // A window's box let go with its block kept lends it (the largest).
+                    let lent = self.window_boxes.iter_mut().flatten().map(|b| b.lent()).max_by_key(|r| r.len()).unwrap_or(&mut []);
+                    lv.diffuse_in(w, &self.flow, lent);
+                    false
+                }
+            });
+            self.levels = Some(lv);
+            self.levels_after_diffuse(windows_changed, flowed);
+            let mut lv = self.levels.take().expect("levels");
+            let w = &mut self.world;
+            let reacted = timed!(self, 2, {
+                match self.level_hook.as_mut() {
+                    Some(h) => { let steps = advect_steps(w, &self.flow, self.advect_steps); h.advect_and_react(&mut lv, w, &self.flow, steps) }
+                    None => {
+                        let cv = crate::transport::CellVelocity::new(w, &self.flow);
+                        let steps = crate::transport::advect_steps_cv(w, &cv, self.advect_steps);
+                        lv.advect_cv(w, &cv, steps);
+                        false
+                    }
+                }
+            });
+            self.levels = Some(lv);
+            reacted
+        };
+        self.levels_after_advect(reacted);
+        let mut hook = self.level_hook.take();
+        let lit = timed!(self, 4, match hook.as_mut() {
+            Some(h) => { let (lv, w, sky, mut windows) = self.window_lights(); !windows.is_empty() && h.light(lv, w, sky, &mut windows) }
+            None => false,
+        });
+        self.level_hook = hook;
+        self.levels_after_light(lit);
+    }
+
+    /// The first part of a tick on two levels, up to the diffusion phase:
+    /// the coarse step's start, the windows and this tick's commands. With
+    /// `levels_after_diffuse`, `levels_after_advect` and `levels_after_light`
+    /// a caller that cannot block (a web page waiting for its graphics card)
+    /// drives the levels' diffusion and carrying
+    /// ([`crate::levels::Levels::diffuse`], [`crate::levels::Levels::advect`])
+    /// and the windows' light ([`Sim::window_lights`]) itself: a tick is
+    /// exactly this, diffusion, `levels_after_diffuse`, carrying,
+    /// `levels_after_advect`, the light, `levels_after_light`.
+    /// Returns whether the windows changed, for `levels_after_diffuse`.
+    pub fn levels_before_diffuse(&mut self) -> bool {
+        // This tick's daylight, for living leaves' stomata in the reaction.
+        self.world.daylight_w_m2 = rad::daylight_w_m2(&self.sky);
         assert!(self.cpu_phase.is_none(), "a CPU phase doesn't run with levels yet");
         self.edited = self.world.writes != self.writes_seen;
         let mut lv = self.levels.take().expect("levels");
@@ -701,43 +797,85 @@ impl Sim {
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
         self.stand_ins = self.bodies.occupants(w);
-        timed!(self, 0, match self.level_hook.as_mut() {
-            Some(h) => h.diffuse(&mut lv, w, &self.flow),
-            None => {
-                // A window's box let go with its block kept lends it (the largest).
-                let lent = self.window_boxes.iter_mut().flatten().map(|b| b.lent()).max_by_key(|r| r.len()).unwrap_or(&mut []);
-                lv.diffuse_in(w, &self.flow, lent)
-            }
-        });
-        timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z), |x, y, z| { let b = crate::world::B; l.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]) }) } else { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_levels(wr, |x, y, z| *wr.get(x, y, z), |x, y, z| { let b = crate::world::B; l.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]) }) });
+        self.levels = Some(lv);
+        windows_changed
+    }
+
+    /// A tick on two levels after the diffusion phase, up to carrying: the
+    /// flow (see [`Sim::levels_before_diffuse`]). `flowed`: whether the
+    /// caller has done it ([`Sim::flow_levels`]) as well.
+    pub fn levels_after_diffuse(&mut self, windows_changed: bool, flowed: bool) {
+        let mut lv = self.levels.take().expect("levels");
+        let w = &mut self.world;
+        timed!(self, 1, if !flowed { Sim::flow_levels(&lv, w, &mut self.flow) });
         if windows_changed { lv.window_fluxes_again(w, &self.flow) }
-        timed!(self, 2, {
-            match self.level_hook.as_mut() {
-                Some(h) => { let steps = advect_steps(w, &self.flow, self.advect_steps); h.advect(&mut lv, w, &self.flow, steps) }
-                None => {
-                    let cv = crate::transport::CellVelocity::new(w, &self.flow);
-                    let steps = crate::transport::advect_steps_cv(w, &cv, self.advect_steps);
-                    lv.advect_cv(w, &cv, steps)
-                }
-            }
-        });
-        timed!(self, 3, chem::react_in(w, &self.flow));
+        self.levels = Some(lv);
+    }
+
+    /// The flow's step under the levels: every window's of a sparse pool, or the whole box's.
+    pub fn flow_levels(lv: &crate::levels::Levels, w: &World, flow: &mut Flow) {
+        let b = crate::world::B;
+        let held = |x: usize, y: usize, z: usize| lv.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]);
+        if lv.p.sparse { flow.step_windows(w, |x, y, z| lv.window_cell(w, x, y, z), held) } else { flow.step_levels(w, |x, y, z| *w.get(x, y, z), held) }
+    }
+
+    /// A tick on two levels after carrying, up to the light: the reaction and
+    /// the windows' boxes (see [`Sim::levels_before_diffuse`]). `reacted`:
+    /// whether the caller has done the reaction ([`chem::react_in`]) as well.
+    pub fn levels_after_advect(&mut self, reacted: bool) {
+        let mut lv = self.levels.take().expect("levels");
+        let w = &mut self.world;
+        let sparse = lv.p.sparse;
+        if !reacted { timed!(self, 3, chem::react_in(w, &self.flow)) }
         if let Some(f) = self.flames.as_mut() {
             f.resize(w.cells.len(), 0);
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
         }
         if sparse {
-            // Radiation and structure over each window (see `levels`).
-            let mut wws = core::mem::take(&mut self.window_boxes);
-            wws.resize_with(lv.windows.len(), || None);
+            // Radiation and structure run over each window (see `levels`).
+            self.window_boxes.resize_with(lv.windows.len(), || None);
             // The field method reads every cell of a box: its windows hold every brick.
             if self.radiation != rad::Radiation::Packets { lv.dense_windows = true }
-            for (i, c) in wws.iter_mut().enumerate() { lv.refresh_window(w, i, c) }
+            for (i, c) in self.window_boxes.iter_mut().enumerate() { lv.refresh_window(w, i, c) }
+            // Their own light leaving by a side or the floor goes on to the
+            // valley's ground, and the land beyond their sides is the valley's.
+            let lights = core::iter::once(&mut self.light).chain(&mut self.lights);
+            for ((light, window), b) in lights.zip(&lv.windows).zip(&self.window_boxes) {
+                light.hand_back = Some(Vec::new());
+                rad::window_horizon(w, window[0], &b.as_ref().expect("made just now").world, light);
+            }
+        }
+        self.levels = Some(lv);
+    }
+
+    /// The levels, the world, the sky and the windows whose light is to be
+    /// worked out, between `levels_after_advect` and `levels_after_light`, for a caller
+    /// that does it itself. (None by the field method, without windows, or
+    /// while sleeping pieces' cells stand in the windows' grids for it: the
+    /// sim's own.)
+    pub fn window_lights(&mut self) -> (&crate::levels::Levels, &World, &Sky, Vec<WindowLight<'_>>) {
+        let lv = self.levels.as_deref().expect("levels");
+        let windows = if self.radiation == rad::Radiation::Packets && lv.p.sparse && self.stand_ins.is_empty() { &lv.windows[..] } else { &[] };
+        let lights = core::iter::once(&mut self.light).chain(&mut self.lights);
+        let out = windows.iter().zip(&mut self.window_boxes).zip(lights).map(|((&window, b), light)| WindowLight { window, world: &mut b.as_mut().expect("made after carrying").world, light }).collect();
+        (lv, &self.world, &self.sky, out)
+    }
+
+    /// The rest of a tick on two levels, after the light (see
+    /// [`Sim::levels_before_diffuse`]). `lit`: whether the caller has done
+    /// the windows' light ([`rad::radiate_by`] in each of
+    /// [`Sim::window_lights`]).
+    pub fn levels_after_light(&mut self, lit: bool) {
+        let mut lv = self.levels.take().expect("levels");
+        let w = &mut self.world;
+        let sparse = lv.p.sparse;
+        if sparse {
+            let mut wws = core::mem::take(&mut self.window_boxes);
             // Sleeping pieces' cells stand in the windows' grids while light
             // is traced (bug 88): each in the first window whose box holds it.
             let mut stand_ins: Vec<Option<crate::bodies::Occupied>> = core::mem::take(&mut self.stand_ins).into_iter().map(Some).collect();
             let mut settled = Vec::new();
-            timed!(self, 4, for (i, wb) in wws.iter_mut().enumerate() {
+            timed!(self, 4, for (i, wb) in wws.iter_mut().enumerate().filter(|_| !lit) {
                 let o = lv.windows[i][0].map(|v| v as usize * crate::world::B);
                 let ww = &mut wb.as_mut().unwrap().world;
                 let (mut mine, mut at) = (Vec::new(), Vec::new());
@@ -754,10 +892,6 @@ impl Sim {
                 // it in place (`rad::settle`), so the windows hold no second
                 // copy of their cells.
                 let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
-                // Its own light leaving by a side or the floor goes on to the valley's ground.
-                light.hand_back = Some(Vec::new());
-                // The land beyond the window's sides is the valley's.
-                rad::window_horizon(w, lv.windows[i][0], &wb.as_ref().unwrap().world, light);
                 let ww = &mut wb.as_mut().unwrap().world;
                 let mode = self.radiation;
                 rad::with_stand_ins(ww, |ww| rad::radiate_by(mode, ww, &self.sky, light));
@@ -943,6 +1077,7 @@ impl Sim {
         if let Some(l) = self.levels.as_deref() { l.adjust_totals(&self.world, &mut t) }
         for (_, _, c) in self.bodies.cells() { t.add(c, &self.world.subs) }
         t.bodies += self.bodies.kinetic() as i128;
+        if let Some(s) = &self.snow { s.add_to(&mut t) }
         t
     }
     pub fn energy_gap(&self) -> i128 { self.books.energy_gap(&self.totals()) }
@@ -952,13 +1087,15 @@ impl Sim {
     /// amount (a negative mass or energy, or pores over-full): a grid cell
     /// ([`World::first_impossible`]), an uncovered coarse cell
     /// (`Levels::first_impossible`), or a cell of a piece falling or asleep
-    /// (`Bodies::first_impossible`); or heat in the gas store of a cell or
+    /// (`Bodies::first_impossible_in`), or lying snow (`Snow::first_impossible`);
+    /// or heat in the gas store of a cell or
     /// coarse cell with no gas ([`Sim::first_stranded`]), unless
     /// the save the world was loaded from held some. None if there is none.
     pub fn first_impossible(&self) -> Option<Impossible> {
         if let Some((x, y, z)) = self.world.first_impossible() { return Some(Impossible::Cell { at: [x, y, z], cell: *self.world.get(x, y, z) }) }
         if let Some(c) = self.levels.as_ref().and_then(|l| l.first_impossible()) { return Some(Impossible::Coarse(c)) }
-        if let Some((id, offset, cell)) = self.bodies.first_impossible(&self.world.subs) { return Some(Impossible::Piece { id, offset, cell }) }
+        if let Some((id, offset, cell)) = self.bodies.first_impossible_in(&self.world) { return Some(Impossible::Piece { id, offset, cell }) }
+        if let Some(p) = self.snow.as_ref().and_then(|s| s.first_impossible()) { return Some(Impossible::Snow(p)) }
         if self.loaded_stranded { None } else { self.first_stranded() }
     }
 
@@ -1025,6 +1162,8 @@ impl Sim {
         // The coarse level, while any brick is on it (a world with none
         // keeps the hash it always had).
         if let Some(l) = self.levels.as_deref() { if l.any_coarse() { h.u64(l.hash()) } }
+        // Lying snow (none: the hash as it always was).
+        if let Some(s) = &self.snow { h.u64(0x534e_4f31); s.hash_into(&mut h) }
         // The extension slot, opaque here: each entry's tag, length and
         // bytes (in 8-byte little-endian words, the last zero-padded). An
         // empty slot keeps the hash as it always was. Keep this last: any
@@ -1039,12 +1178,21 @@ impl Sim {
     }
 }
 
-/// The water in the cell a pour goes to (0 for any other command, and
+/// Matter put in below 0 °C comes frozen, at `t`: there is no liquid water there.
+fn frozen_at(mut c: crate::cell::Cell, t: Temperature, subs: &[crate::substance::Substance]) -> crate::cell::Cell {
+    if t < crate::chem::MELT && c.water.0 > 0 {
+        (c.ice, c.water) = (c.water, Mass(0));
+        c.set_temperature(t, subs);
+    }
+    c
+}
+
+/// The water, liquid and frozen, in the cell a pour goes to (0 for any other command, and
 /// outside the box).
 fn water_at(w: &World, c: &Command) -> i64 {
     let Command::Put { x, y, z, fill: Fill::Water { .. }, .. } = *c else { return 0 };
     let (x, y, z) = (x as usize, y as usize, z as usize);
-    if x < w.nx && y < w.ny && z < w.nz { w.get(x, y, z).water.0 } else { 0 }
+    if x < w.nx && y < w.ny && z < w.nz { { let c = w.get(x, y, z); c.water.0 + c.ice.0 } } else { 0 }
 }
 
 /// Adds what a pour brought to the `poured` probe, if it is on.
@@ -1095,15 +1243,43 @@ fn apply(w: &mut World, books: &mut Books, bodies: &mut Bodies, c: Command) {
                 Fill::Air => crate::cell::Cell::air(t, &subs),
                 Fill::Solid { substance, moisture, bonds } => {
                     if substance == crate::substance::NONE || substance as usize >= subs.len() { return }
-                    let mut c = crate::cell::Cell::solid_of(substance, 1000, moisture as i64, t, &subs);
+                    // Put in hotter than water's critical point, it comes dry: past it there is no
+                    // liquid at any pressure. (Stone put in at 900 °C came with its damp, which all
+                    // turned to steam in its first tick, 530 g a litre: bug 10. Below it, water may
+                    // be sealed in, as in a pressure cooker.) What air blows through seals none in,
+                    // and is dry above boiling. (Moss put in at 300 °C had 20 g of steam to a litre
+                    // of open air beside it a tick later.)
+                    let limit = if subs[substance as usize].permeable { crate::chem::BOIL } else { crate::tables::CRITICAL };
+                    let moisture = if t > limit { 0 } else { moisture };
+                    let mut c = frozen_at(crate::cell::Cell::solid_of(substance, 1000, moisture as i64, t, &subs), t, &subs);
                     c.bonds = bonds & (crate::cell::BOND_X | crate::cell::BOND_Y | crate::cell::BOND_Z);
                     c
                 }
                 Fill::Water { um } => {
                     if old.substance != crate::substance::NONE && old.solid_mass().0 > 0 { return }
                     let full = crate::substance::CELL_MM * 1_000;
-                    let had = div_i128(old.water.0 as i128 * full as i128, crate::substance::WATER_PER_CELL.0 as i128) as i64;
-                    crate::cell::Cell::puddle_um((had + um as i64).min(full), t, &subs)
+                    let had = div_i128((old.water.0 + old.ice.0) as i128 * full as i128, crate::substance::WATER_PER_CELL.0 as i128) as i64;
+                    let add = (um as i64).min(full - had).max(0);
+                    let cold = t < crate::chem::MELT;
+                    if old.ice.0 > 0 || cold && old.water.0 > 0 {
+                        // Onto ice, or cold onto water: what is there keeps its heat, and what is
+                        // poured brings its own (as ice, below 0 °C). Their heat together says how
+                        // much is ice. (All of it used to come to `t`, as a puddle still does under
+                        // a pour that isn't freezing: 900 g of ice at −10 °C melted in a tick, and
+                        // one drop at −10 °C froze a pool.)
+                        let mut c = crate::cell::Cell::puddle_um(had + add, t, &subs);
+                        let poured = Mass(add * crate::substance::FACE_MM2);
+                        let (ice, water) = if cold { (poured, Mass(0)) } else { (Mass(0), poured) };
+                        (c.ice, c.water) = (old.ice + ice, old.water + water);
+                        let heat = (old.solid_energy + old.skin + (ice * crate::substance::ICE_SPECIFIC_HEAT) * t + (water * crate::substance::WATER_SPECIFIC_HEAT) * t).0;
+                        let (cs, ct) = (c.skin_capacity(&subs).0.max(0), c.solid_capacity(&subs).0.max(1));
+                        c.skin = Energy((heat as i128 * cs as i128 / ct as i128) as i64);
+                        c.solid_energy = Energy(heat - c.skin.0);
+                        crate::chem::freeze_and_melt(&mut c, &subs);
+                        c
+                    } else {
+                        frozen_at(crate::cell::Cell::puddle_um(had + add, t, &subs), t, &subs)
+                    }
                 }
             };
             let solid = new.substance != crate::substance::NONE && new.solid_mass().0 > 0;

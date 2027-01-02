@@ -52,8 +52,8 @@ const ONE_F: I = I(0u, 1u); // Fraction::ONE
 
 // A cell, as react_cell sees it.
 struct C {
-    substance: u32, bonds: u32, front: u32, lit: bool, living: bool, hide_marks: u32, caught: u32,
-    solid: array<I, 3>, water: I, gas: array<I, 7>,
+    substance: u32, bonds: u32, front: u32, lit: bool, living: bool, marks: u32, caught: u32,
+    solid: array<I, 3>, water: I, ice: I, gas: array<I, 7>,
     energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
 }
 // A substance's fields that the reaction reads.
@@ -74,34 +74,37 @@ fn subst(id: u32) -> S {
 fn rate(base: u32, k: u32) -> I { return tw(base + 2u * k); }
 
 // ── the solid group (single-buffered: only reaction changes it) ─────────
-// Per slot, 14 fields × 512 cells: mbits (substance | bonds << 8 | front << 16),
-// lit, then solid[3], water, nuclear, flame as i64.
-fn sg(c: u32, f: u32) -> u32 { return RP.solid_base + (c / 512u * 14u + f) * 512u + c % 512u; }
+// Per slot, C_SOLID_WORDS (16) fields × 512 cells: mbits (substance | bonds
+// << 8 | front << 16), lit, then solid[3], water, nuclear, flame, ice as i64.
+fn sg(c: u32, f: u32) -> u32 { return RP.solid_base + (c / 512u * C_SOLID_WORDS + f) * 512u + c % 512u; }
 
 fn load(c: u32) -> C {
     var x: C;
     let mbits = state[sg(c, 0u)];
     x.substance = mbits & 0xffu; x.bonds = (mbits >> 8u) & 0xffu; x.front = mbits >> 16u;
-    // The marks byte (cell.rs LIT_BIT, LIVING_BIT, then SLIPPED_BIT and STEAMED_BIT together).
+    // The marks byte (cell.rs LIT_BIT, LIVING_BIT, then the rest together: SLIPPED_BIT, STEAMED_BIT
+    // and, from bit 4 up, how much of the cell a living body fills).
     let marks = state[sg(c, 1u)];
-    x.lit = (marks & 1u) != 0u; x.living = (marks & 2u) != 0u; x.hide_marks = marks & 12u;
+    x.lit = (marks & 1u) != 0u; x.living = (marks & 2u) != 0u; x.marks = marks & 252u;
     // cell.rs `caught`, in the marks word's top half (pool.rs).
     x.caught = marks >> 16u;
     for (var j = 0u; j < 3u; j++) { x.solid[j] = I(state[sg(c, 2u + 2u * j)], state[sg(c, 3u + 2u * j)]); }
     x.water = I(state[sg(c, 8u)], state[sg(c, 9u)]);
     x.nuclear = I(state[sg(c, 10u)], state[sg(c, 11u)]);
     x.flame = I(state[sg(c, 12u)], state[sg(c, 13u)]);
+    x.ice = I(state[sg(c, 14u)], state[sg(c, 15u)]);
     for (var k = 0u; k < 7u; k++) { x.gas[k] = gas_at(P.in_copy, c, k); }
     x.energy = heat_at(P.in_copy, c, 0u); x.solid_energy = heat_at(P.in_copy, c, 1u); x.skin = heat_at(P.in_copy, c, 2u);
     return x;
 }
 fn store(c: u32, x: C) {
     state[sg(c, 0u)] = x.substance | (x.bonds << 8u) | (x.front << 16u);
-    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks | (x.caught << 16u);
+    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.marks | (x.caught << 16u);
     for (var j = 0u; j < 3u; j++) { state[sg(c, 2u + 2u * j)] = x.solid[j].x; state[sg(c, 3u + 2u * j)] = x.solid[j].y; }
     state[sg(c, 8u)] = x.water.x; state[sg(c, 9u)] = x.water.y;
     state[sg(c, 10u)] = x.nuclear.x; state[sg(c, 11u)] = x.nuclear.y;
     state[sg(c, 12u)] = x.flame.x; state[sg(c, 13u)] = x.flame.y;
+    state[sg(c, 14u)] = x.ice.x; state[sg(c, 15u)] = x.ice.y;
     for (var k = 0u; k < 7u; k++) { put_gas(P.out_copy, c, k, x.gas[k]); }
     let slot = c / 512u; let l = c % 512u;
     let ob = P.out_copy * P.copy_words + P.heat_base;
@@ -110,6 +113,10 @@ fn store(c: u32, x: C) {
 }
 
 // ── units ─────────────────────────────────────────────────────────────────
+// (`divs`, `wdivs`: divisors below 2¹⁶.)
+const_assert C_O2_PER_FUEL > 0 && C_O2_PER_FUEL < 65536 && C_GAS_CHEM_FUEL > 0 && C_GAS_CHEM_FUEL < 65536 && C_LATENT > 0 && C_LATENT < 65536;
+const_assert C_CELL_VOLUME_ML > 0 && C_CELL_VOLUME_ML < 65536 && C_FINE_SIGMA > 0 && C_FINE_SIGMA * 4 < 65536 && C_FACE_MM2 > 0 && 2 * C_FACE_MM2 < 65536;
+const_assert C_CELL_MM > 0 && C_CELL_MM < 65536 && C_TICK > 0 && C_TICK < 65536 && C_O2_PER_C_NUM > 0 && C_O2_PER_C_NUM < 65536 && C_O2_PER_C_DEN > 0 && 2 * C_O2_PER_C_DEN < 65536;
 fn cap_t(c: I, t: I) -> I { return mul_div_1e6(c, t); }           // HeatCapacity × Temperature (or ΔT)
 fn e_over_c(e: I, c: I) -> I { if (!gt0(c)) { return I(0u, 0u); } return mul_div(e, i_(1000000), c); } // Energy / HeatCapacity
 fn g_dt_tick(g: I, dt: I) -> I { return heat(g, dt); }           // (Conductance × ΔT) × TICK
@@ -117,41 +124,64 @@ fn of_f(f: I, m: I) -> I { let w = mulw(m, f); return I(w.y, w.z); } // Fraction
 
 // ── a cell's derived quantities (cell.rs) ─────────────────────────────────
 fn solid_mass(x: C) -> I { return add(add(x.solid[0], x.solid[1]), x.solid[2]); }
-fn has_solid(x: C) -> bool { return gt0(solid_mass(x)) || gt0(x.water); }
-fn open_water(x: C) -> bool { return x.substance == 0u && gt0(x.water); }
+fn has_solid(x: C) -> bool { return gt0(solid_mass(x)) || gt0(x.water) || gt0(x.ice); }
+// Water lying in the cell, liquid or frozen (a frozen pond is still a pond).
+fn open_water(x: C) -> bool { return x.substance == 0u && (gt0(x.water) || gt0(x.ice)); }
 fn gas_capacity(x: C) -> I { var c = I(0u, 0u); for (var k = 0u; k < 7u; k++) { c = add(c, muli(x.gas[k], C_GAS_SH[k])); } return c; }
 fn solid_capacity(x: C, s: S) -> I {
-    return add(add(mul(add(x.solid[VOLATILE], x.solid[MINERAL]), s.sh), muli(x.solid[CHAR], C_CHAR_SH)), muli(x.water, C_WATER_SH));
+    return add(add(mul(add(x.solid[VOLATILE], x.solid[MINERAL]), s.sh), muli(x.solid[CHAR], C_CHAR_SH)), add(muli(x.water, C_WATER_SH), muli(x.ice, C_ICE_SH)));
 }
 fn latent(x: C) -> I { return muli(x.gas[VAP], C_LATENT); }
 fn solid_share(x: C, s: S) -> I {
     if (iszero(s.full_mass)) { return I(0u, 0u); }
     let filled = sub(ONE_F, s.porosity);
-    let share = wdiv(mulw(filled, mx(solid_mass(x), I(0u, 0u))), widen(s.full_mass));
-    // clamp(0, ONE)
+    return clamp_share(wdiv(mulw(filled, mx(solid_mass(x), I(0u, 0u))), widen(s.full_mass)));
+}
+fn clamp_share(share: W) -> I {
     if (wisneg(share)) { return I(0u, 0u); }
     if (share.z != 0u || share.w != 0u || ult(ONE_F, share.xy)) { return ONE_F; }
     return share.xy;
 }
 fn share_of(f: I, v: i32) -> I { return of_f(f, i_(v)); }
-fn gas_volume_ml(x: C, s: S) -> I {
+// (The `_at` functions take the cell's solid share, a long division, worked
+// out once by whoever needs more than one of them.)
+fn gas_volume_at(x: C, share: I) -> I {
     var water_ml = I(0u, 0u);
-    if (open_water(x)) { water_ml = mn(divi(x.water, 1000000), i_(C_CELL_VOLUME_ML)); }
-    return sub(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(x, s), C_CELL_VOLUME_ML)), water_ml);
+    if (open_water(x)) { water_ml = mn(div_million(add(x.water, x.ice)), i_(C_CELL_VOLUME_ML)); }
+    let open = sub(sub(i_(C_CELL_VOLUME_ML), share_of(share, C_CELL_VOLUME_ML)), water_ml);
+    let filled = i32(x.marks >> 4u);
+    if (filled == 0) { return open; }
+    return mx(sub(open, i_(C_CELL_VOLUME_ML * filled / 16)), mn(open, i_(C_CELL_VOLUME_ML / 16)));
 }
-fn permeable(x: C, s: S) -> bool { return s.permeable || ult(solid_share(x, s), I(0x0cccccccu, 0u)); } // ONE / 20 = 214 748 364
+fn shut(x: C) -> bool { return (x.marks >> 4u) > 1u; } // Cell::shut
+fn gas_volume_ml(x: C, s: S) -> I { return gas_volume_at(x, solid_share(x, s)); }
+fn permeable_at(s: S, share: I) -> bool { return s.permeable || ult(share, I(0x0cccccccu, 0u)); } // ONE / 20 = 214 748 364
+fn permeable(x: C, s: S) -> bool { return permeable_at(s, solid_share(x, s)); }
 fn opaque(x: C, s: S) -> bool { return !permeable(x, s); }
 fn heating_permille(sigma: I) -> I { let k = min(sigma.x, 20000u); return I(table[RP.heating + k], 0u); }
 fn skin_capacity(x: C, s: S) -> I {
-    if (opaque(x, s) || !s.permeable) { return divi(muli(solid_capacity(x, s), C_SKIN_PERMILLE), 1000); } // a thin dense solid keeps its surface layer (bug 33)
-    if (!gt0(s.sigma) || iszero(solid_mass(x))) { return I(0u, 0u); }
-    return divi(mul(solid_capacity(x, s), heating_permille(s.sigma)), 1000);
+    // (A thin dense solid keeps its surface layer, though air passes it: bug 33.)
+    var permille = i_(C_SKIN_PERMILLE);
+    if (s.permeable) { permille = select(I(0u, 0u), heating_permille(s.sigma), gt0(s.sigma) && !iszero(solid_mass(x))); }
+    return divs(mul(solid_capacity(x, s), permille), 1000);
 }
 fn core_capacity(x: C, s: S) -> I { return sub(solid_capacity(x, s), skin_capacity(x, s)); }
-fn gas_temp(x: C) -> I { let c = gas_capacity(x); if (!gt0(c)) { return I(0u, 0u); } return e_over_c(sub(x.energy, latent(x)), c); }
-fn solid_temperature(x: C, s: S) -> I { let c = core_capacity(x, s); if (!gt0(c)) { return gas_temp(x); } return e_over_c(x.solid_energy, c); }
-fn surface_temperature(x: C, s: S) -> I { let c = skin_capacity(x, s); if (!gt0(c)) { return solid_temperature(x, s); } return e_over_c(x.skin, c); }
-fn inner_surface_mm2(x: C, s: S) -> I { return divi(mul(s.sigma, share_of(solid_share(x, s), C_CELL_VOLUME_ML * 1000)), 1000); }
+// The store whose temperature is a cell's surface's (`from_` 0), its core's
+// (1) or its gas's (2), or the next of these where it has none.
+struct Store { heat: I, cap: I }
+fn store_of(x: C, s: S, from_: u32) -> Store {
+    let skin = skin_capacity(x, s); let core = sub(solid_capacity(x, s), skin);
+    if (from_ < 1u && gt0(skin)) { return Store(x.skin, skin); }
+    if (from_ < 2u && gt0(core)) { return Store(x.solid_energy, core); }
+    return Store(sub(x.energy, latent(x)), gas_capacity(x));
+}
+// Its temperature: 0 with none at all.
+fn temp_from(x: C, s: S, from_: u32) -> I { let h = store_of(x, s, from_); return e_over_c(h.heat, h.cap); }
+fn gas_temp(x: C) -> I { return e_over_c(sub(x.energy, latent(x)), gas_capacity(x)); }
+fn solid_temperature(x: C, s: S) -> I { return temp_from(x, s, 1u); }
+fn surface_temperature(x: C, s: S) -> I { return temp_from(x, s, 0u); }
+fn inner_surface_at(s: S, share: I) -> I { return divs(mul(s.sigma, share_of(share, C_CELL_VOLUME_ML * 1000)), 1000); }
+fn inner_surface_mm2(x: C, s: S) -> I { return inner_surface_at(s, solid_share(x, s)); }
 // surface_store: an opaque cell's surface layer, an airy cell's solid if it
 // has one, else its gas. (0: skin, 1: solid, 2: gas.)
 fn surface_store(x: C, s: S) -> u32 { if (gt0(skin_capacity(x, s))) { return 0u; } if (has_solid(x)) { return 1u; } return 2u; }
@@ -164,18 +194,22 @@ fn fine_fuel(x: C, s: S) -> bool { return s.permeable && x.substance != 0u; }
 // ── tables ───────────────────────────────────────────────────────────────
 fn k_index(t: I) -> u32 {
     if (isneg(t)) { return 0u; }
-    let k = div(t, i_(1000));
+    let k = divs(t, 1000);
     if (k.y != 0u || k.x > MAX_K) { return MAX_K; }
     return k.x;
 }
-fn saturated_at(t: I) -> I {
+fn saturated_at(t: I) -> I { return saturated_over(t, false); }
+// Tables::saturated_over_ice_at with `ice`: below 0 °C, the table over ice,
+// which lies right after water's.
+fn saturated_over(t: I, ice: bool) -> I {
     let k = k_index(t);
-    let lo = tw(RP.sat + 2u * k);
-    let hi = tw(RP.sat + 2u * min(k + 1u, MAX_K));
+    let base = RP.sat + select(0u, 2u * (MAX_K + 1u), ice && lt(t, i_(C_MELT)));
+    let lo = tw(base + 2u * k);
+    let hi = tw(base + 2u * min(k + 1u, MAX_K));
     // i64::MAX / 8 = 0x0fff…: "unlimited" from boiling up.
     if (!lt(hi, I(0xffffffffu, 0x0fffffffu))) { return lo; }
     let frac = mn(mx(sub(t, muli(i_(i32(k)), 1000)), I(0u, 0u)), i_(1000));
-    return add(lo, narrow(wdiv(mulw(sub(hi, lo), frac), widen(i_(1000)))));
+    return add(lo, narrow(wdivs(mulw(sub(hi, lo), frac), 1000)));
 }
 // saturating_mul by a positive amount (an i64 product, or i64::MAX).
 fn sat_mul(a: I, b: I) -> I {
@@ -195,7 +229,7 @@ fn mist_ok(x: C, ml: I, m: I, to_drops: bool) -> bool {
     var d = x;
     if (to_drops) { d.gas[VAP] = sub(d.gas[VAP], m); d.gas[DROPS] = add(d.gas[DROPS], m); }
     else { d.gas[VAP] = add(d.gas[VAP], m); d.gas[DROPS] = sub(d.gas[DROPS], m); }
-    let sat = divi(sat_mul(saturated_at(gas_temp(d)), ml), 1000);
+    let sat = divs(sat_mul(saturated_at(gas_temp(d)), ml), 1000);
     if (to_drops) { return le(sat, d.gas[VAP]); }
     return le(d.gas[VAP], sat);
 }
@@ -226,24 +260,13 @@ fn surface_h(sigma: I, t_gas: I, ambient: I) -> I {
     let hw = wadd(umulw(I(u32(C_SURFACE_H_PER_SIGMA), 0u), nus.xy), W(0u, 1u, 0u, 0u));
     return I((hw.y >> 1u) | (hw.z << 31u), (hw.z >> 1u) | (hw.w << 31u));
 }
-fn water_surface_h(wind: I) -> I { return add(i_(5700), divi(muli(mn(mx(wind, I(0u, 0u)), i_(5000)), 38), 10)); }
+fn water_surface_h(wind: I) -> I { return add(i_(5700), divs(muli(mn(mx(wind, I(0u, 0u)), i_(5000)), 38), 10)); }
 fn water_swept_ul(wind: I) -> I {
-    let h_m = divi(muli(water_surface_h(wind), 1000), 1077);
-    return divi(muli(muli(h_m, C_FACE_MM2), C_TICK), 1000000);
+    let h_m = divs(muli(water_surface_h(wind), 1000), 1077);
+    return div_million(muli(muli(h_m, C_FACE_MM2), C_TICK));
 }
 
 // ── chem.rs, line for line ───────────────────────────────────────────────
-// chem.rs's transpiration: a living leaf's tissue water through its stomata.
-fn transpiration(x: C, s: S, ts: I, ml: I, free: I) -> I {
-    let tissue = divi(mul(solid_mass(x), s.tissue), 1000);
-    if (wult(mulw(x.water, i_(1000)), mulw(tissue, i_(C_TURGID_PERMILLE)))) { return free; }
-    let surface = mn(free, mx(sub(x.water, tissue), I(0u, 0u)));
-    let swept_ul = narrow(wdiv(wmul_small(mulw(s.stomata, inner_surface_mm2(x, s)), i_(C_TICK)), widen(i_(1000000))));
-    let air = narrow(wdiv(mulw(x.gas[VAP], i_(1000)), widen(mx(ml, i_(1)))));
-    let sat_l = saturated_at(ts);
-    let through = narrow(wdiv(wadd(mulw(mx(sub(sat_l, air), I(0u, 0u)), swept_ul), widen(i_(500000))), widen(i_(1000000))));
-    return add(surface, mn(through, sub(free, surface)));
-}
 fn ignite_energy(x: C, s: S, ambient: I) -> I {
     let skin = skin_capacity(x, s);
     let water = narrow(wdiv(mulw(x.water, skin), widen(mx(solid_capacity(x, s), i_(1)))));
@@ -275,7 +298,7 @@ fn advance_front(x: ptr<function, C>, s: S, ambient: I) {
     (*x).front = max((*x).front, lit.x);
 }
 // chem::full_volatile: a full cell's volatile matter, µg.
-fn full_volatile(s: S) -> I { return divi(mul(s.full_mass, s.comp_vol), 1000); }
+fn full_volatile(s: S) -> I { return divs(mul(s.full_mass, s.comp_vol), 1000); }
 // chem::caught_share: the volatile matter held, as a share of a full
 // cell's out of 65535, rounded up, 1 to 65535.
 fn caught_share(x: C, s: S) -> u32 {
@@ -286,7 +309,7 @@ fn caught_share(x: C, s: S) -> u32 {
 // chem::had_volatile: what it held when its front caught (what it holds
 // now, with no front), µg.
 fn had_volatile(x: C, s: S) -> I {
-    if (x.front > 0u && x.caught > 0u) { return mx(narrow(wdiv(mulw(full_volatile(s), i_(i32(x.caught))), widen(i_(65535)))), x.solid[VOLATILE]); }
+    if (x.front > 0u && x.caught > 0u) { return mx(narrow(wdivs(mulw(full_volatile(s), i_(i32(x.caught))), 65535)), x.solid[VOLATILE]); }
     return x.solid[VOLATILE];
 }
 // chem::slab_share: the thinnest share of a fine-fuel cell that can catch.
@@ -300,7 +323,7 @@ fn slab_share(s: S) -> I {
 // boil off the water it held as it goes, rounded up.
 fn dry_pay(x: C, s: S, ts: I) -> I {
     if (!fine_fuel(x, s) || !gt0(x.water) || !gt0(x.solid[VOLATILE])) { return I(0u, 0u); }
-    let per = add(i_(C_LATENT), div(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999)), i_(1000000)));
+    let per = add(i_(C_LATENT), div_million(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999))));
     let v = x.solid[VOLATILE];
     return narrow(wdiv(wadd(mulw(x.water, per), widen(sub(v, i_(1)))), widen(v)));
 }
@@ -314,7 +337,7 @@ fn front_held(x: C, s: S, ambient: I) -> i32 {
     if (lt(share, slab)) { return -1; }
     return i32(share.x);
 }
-fn fresh_o2(ml: I) -> I { return divi(muli(ml, C_FRESH_O2), C_CELL_VOLUME_ML); }
+fn fresh_o2(ml: I) -> I { return divs(muli(ml, C_FRESH_O2), C_CELL_VOLUME_ML); }
 fn solid_to_gas(x: ptr<function, C>, s: S, m: I, sh: I, t: I) {
     let e = cap_t(mul(m, sh), t);
     add_surface(x, s, neg_(e));
@@ -322,71 +345,92 @@ fn solid_to_gas(x: ptr<function, C>, s: S, m: I, sh: I, t: I) {
 }
 // chem.rs's water_moves: the other store's share of the water that leaves
 // (dm > 0) or joins (dm < 0) the surface (skin) or the core comes with its heat.
-fn water_moves(x: ptr<function, C>, s: S, dm: I, skin: bool) {
+// (At `sh` a µg: water's specific heat, ice's, or what freezing takes away.)
+fn water_moves(x: ptr<function, C>, s: S, dm: I, skin: bool, sh: i32) {
     let cs = skin_capacity(*x, s);
     let ct = solid_capacity(*x, s);
     if (!gt0(cs) || !gt0(ct) || iszero(dm)) { return; }
-    let water = muli(dm, C_WATER_SH);
-    var q: I;
-    if (skin) { q = mul_div(cap_t(water, solid_temperature(*x, s)), sub(ct, cs), ct); }
-    else { q = mul_div(cap_t(water, surface_temperature(*x, s)), cs, ct); }
-    if (skin) { (*x).solid_energy = sub((*x).solid_energy, q); (*x).skin = add((*x).skin, q); }
-    else { (*x).skin = sub((*x).skin, q); (*x).solid_energy = add((*x).solid_energy, q); }
+    // The heat the water takes across, from the core to the skin (`skin`) or back.
+    let q = mul_div(cap_t(muli(dm, sh), temp_from(*x, s, select(0u, 1u, skin))), select(cs, sub(ct, cs), skin), ct);
+    let up = select(neg_(q), q, skin);
+    (*x).solid_energy = sub((*x).solid_energy, up); (*x).skin = add((*x).skin, up);
 }
-fn boil_from_core(x: ptr<function, C>, s: S, dm: I, t: I) {
-    if (!gt0(dm)) { return; }
-    water_moves(x, s, dm, false);
-    let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), t), muli(dm, C_LATENT));
-    (*x).water = sub((*x).water, dm);
-    (*x).gas[VAP] = add((*x).gas[VAP], dm);
-    (*x).solid_energy = sub((*x).solid_energy, e);
-    (*x).energy = add((*x).energy, e);
-}
-fn evaporate(x: ptr<function, C>, s: S, dm_in: I, ts: I) {
-    // chem.rs's evaporate: no more than the surface's store can pay for,
-    // c_v·ts (rounded up) and L₀ a µg.
-    let w = surface_store(*x, s);
-    var store = (*x).energy;
-    if (w == 0u) { store = (*x).skin; } else if (w == 1u) { store = (*x).solid_energy; }
-    // chem.rs's evaporate: each µg takes no less than its own share of the
-    // store, c_w·ts, and the last of water owning its whole store takes
-    // all of it (bug 35).
-    let vap_pay = add(i_(C_LATENT), div(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999)), i_(1000000)));
-    let pay = mx(vap_pay, div(add(muli(mx(ts, I(0u, 0u)), C_WATER_SH), i_(999999)), i_(1000000)));
-    let all = iszero(solid_mass(*x)) && !lt(dm_in, (*x).water) && !lt(mx(store, I(0u, 0u)), mul((*x).water, vap_pay));
-    var dm = mn(dm_in, div(mx(store, I(0u, 0u)), pay));
-    if (all) { dm = (*x).water; }
-    if (!gt0(dm)) { return; }
-    water_moves(x, s, dm, true);
-    var e = mx(add(cap_t(muli(dm, C_GAS_SH[VAP]), ts), muli(dm, C_LATENT)), cap_t(muli(dm, C_WATER_SH), ts));
-    if (all) { e = store; }
-    // The store is taken before the water leaves (bug 35, chem.rs).
-    add_surface(x, s, neg_(e));
-    (*x).energy = add((*x).energy, e);
-    (*x).water = sub((*x).water, dm);
-    (*x).gas[VAP] = add((*x).gas[VAP], dm);
-}
-fn condense(x: ptr<function, C>, s: S, dm: I) {
-    if (!gt0(dm)) { return; }
-    water_moves(x, s, neg_(dm), true);
-    let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), gas_temp(*x)), muli(dm, C_LATENT));
-    (*x).gas[VAP] = sub((*x).gas[VAP], dm);
-    (*x).water = add((*x).water, dm);
-    (*x).energy = sub((*x).energy, e);
-    add_surface(x, s, e);
-}
-// chem.rs's evaporation and dew at rest: `m` µg leaves the surface's
-// water (`evap`) or the gas's vapour (else) with the vapour still on its
-// own side of saturation at the surface temperature the latent heat
-// leaves it at (WO31 bug 14).
-fn water_rests(x: C, s: S, ml: I, m: I, t: I, mode: u32) -> bool {
-    // mode 0: evaporating (or boiling) at the surface, `t` its temperature;
-    // 1: dew; 2: boiling in the core, `t` its temperature.
+// substance.rs's ice_chemical, µJ.
+fn ice_chemical(m: I) -> I { return add(muli(m, C_ICE_CHEM), div_million(muli(m, C_ICE_CHEM_MILLIONTHS))); }
+// `x` with `m` µg of its water moved, as `mode` says: 0 evaporating (or
+// boiling) at the surface at `t` (chem.rs's evaporate); 1 dew (condense);
+// 2 boiling in the core at `t` (boil_from_core); 3 ice going from the
+// surface at `t` (sublimate); 4 and 5 freezing in the surface layer and the
+// core, 6 and 7 melting there (freeze). One function for them all, with
+// one call of each long division: it is what most of the kernel holds.
+fn water_moved(x: C, s: S, m: I, t: I, mode: u32) -> C {
     var d = x;
-    if (mode == 0u) { evaporate(&d, s, m, t); } else if (mode == 1u) { condense(&d, s, m); } else { boil_from_core(&d, s, m, t); }
-    var after = surface_temperature(d, s);
-    if (mode == 2u) { after = solid_temperature(d, s); }
-    let sat = divi(sat_mul(saturated_at(after), ml), 1000);
+    var dm = m;
+    var all = false;
+    let ice = mode == 3u;
+    let phase = mode >= 4u;
+    let w = surface_store(x, s);
+    var store = x.energy;
+    if (w == 0u) { store = x.skin; } else if (w == 1u) { store = x.solid_energy; }
+    if (mode == 0u || ice) {
+        // No more than the surface's store can pay for, c_v·ts (rounded up)
+        // and L₀ a µg; each µg takes no less than its own share of the store,
+        // c_w·ts, and the last of water owning its whole store takes all of
+        // it (bug 35). Ice gets ICE_CHEMICAL_FLOOR a µg back.
+        let vap_pay = add(i_(C_LATENT), div_million(add(muli(mx(t, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999))));
+        var pay = mx(vap_pay, div_million(add(muli(mx(t, I(0u, 0u)), C_WATER_SH), i_(999999))));
+        if (ice) { pay = mx(sub(vap_pay, i_(C_ICE_CHEM)), i_(1)); }
+        all = !ice && iszero(solid_mass(x)) && iszero(x.ice) && !lt(m, x.water) && !lt(mx(store, I(0u, 0u)), mul(x.water, vap_pay));
+        dm = mn(m, div(mx(store, I(0u, 0u)), pay));
+        if (ice) { dm = mn(dm, x.ice); } else if (all) { dm = x.water; }
+    }
+    if (gt0(dm)) {
+        let dew = mode == 1u;
+        // What leaves the water (comes to it, below 0): as gas, or as ice.
+        let out = signed(dm, dew || mode >= 6u);
+        let core = mode == 2u || mode == 5u || mode == 7u;
+        water_moves(&d, s, out, !core, select(select(C_WATER_SH, C_ICE_SH, ice), C_WATER_SH - C_ICE_SH, phase));
+        var e = I(0u, 0u);
+        if (!phase) {
+            var tv = t;
+            if (dew) { tv = gas_temp(d); }
+            e = add(cap_t(muli(dm, C_GAS_SH[VAP]), tv), muli(dm, C_LATENT));
+            if (mode == 0u) { e = mx(e, cap_t(muli(dm, C_WATER_SH), t)); }
+            if (all) { e = store; }
+        }
+        // What the store gives: that heat, and the chemical energy of the ice
+        // that comes (back from the ice that goes).
+        var paid = e;
+        if (ice || phase) {
+            let to = select(add(x.ice, out), sub(x.ice, dm), ice);
+            paid = add(e, sub(ice_chemical(to), ice_chemical(x.ice)));
+            d.ice = to;
+        }
+        // (Taken before the water leaves, from the store that was the
+        // surface's then (bug 35, chem.rs), and given to after it has come.)
+        if (core) { d.solid_energy = sub(d.solid_energy, paid); }
+        else if (!dew) {
+            if (w == 0u) { d.skin = sub(d.skin, paid); } else if (w == 1u) { d.solid_energy = sub(d.solid_energy, paid); } else { d.energy = sub(d.energy, paid); }
+        }
+        if (!ice) { d.water = sub(d.water, out); }
+        if (!phase) {
+            d.gas[VAP] = add(d.gas[VAP], out);
+            d.energy = add(d.energy, signed(e, dew));
+        }
+        if (dew) { add_surface(&d, s, e); }
+    }
+    return d;
+}
+// Whether moved water leaves the vapour still on its own side of saturation
+// at the surface (or, boiled there, the core) temperature the latent heat
+// leaves it at (WO31 bug 14; frost and ice against what ice holds in the air
+// on it); frozen (melted), the store no warmer (colder) than 0 °C and never
+// colder (warmer) than it was, `t` (chem::freeze_and_melt).
+fn water_rests(d: C, s: S, ml: I, mode: u32, t: I) -> bool {
+    let after = temp_from(d, s, select(0u, 1u, mode == 2u || mode == 5u || mode == 7u));
+    if (mode >= 6u) { return le(i_(C_MELT), after) && le(after, t); }
+    if (mode >= 4u) { return le(after, i_(C_MELT)) && le(t, after); }
+    let sat = divs(sat_mul(saturated_over(after, mode == 1u || mode == 3u), ml), 1000);
     if (mode == 1u) { return le(sat, d.gas[VAP]); }
     return le(d.gas[VAP], sat);
 }
@@ -394,46 +438,69 @@ fn water_rests(x: C, s: S, ml: I, m: I, t: I, mode: u32) -> bool {
 // step short of equilibrium costs one test; one call site keeps the
 // shader small. That try failing leaves the bracket as it was, as on the
 // CPU: near saturation the test flickers with rounding, so another bracket
-// can stop a few µg away.
-fn water_at_rest(x: C, s: S, ml: I, hi: I, t: I, mode: u32) -> I {
+// can stop a few µg away. Freezing and melting (modes 4 to 7) try
+// chem::freeze_and_melt's `guess` and the µg above it first, then bisect
+// the whole range as it does.
+// (Gives the cell with that much moved, rather than the amount.)
+fn water_at_rest(x: C, s: S, ml: I, hi: I, t: I, mode: u32, guess: I) -> C {
+    var best = x;
     var lo = I(0u, 0u);
     var h = mx(hi, I(0u, 0u));
     var mid = h;
-    var first = true;
+    // 0: trying `hi`, 1: the guess, 2: the µg above it, 3: bisecting.
+    var tries = 0u;
+    if (mode >= 4u) { mid = mn(mx(guess, I(0u, 0u)), h); tries = 1u; }
     loop {
-        if (!lt(lo, h)) { break; }
-        if (water_rests(x, s, ml, mid, t, mode)) { lo = mid; } else if (!first) { h = sub(mid, i_(1)); }
-        first = false;
+        if (tries != 1u && !lt(lo, h)) { break; }
+        let d = water_moved(x, s, mid, t, mode);
+        let ok = water_rests(d, s, ml, mode, t);
+        if (tries == 2u) {
+            // (The guess was right, and is in `best`.)
+            if (!ok) { lo = sub(mid, i_(1)); break; }
+            best = x;
+        } else if (ok) {
+            best = d;
+            if (tries == 1u) {
+                if (eq(mid, h)) { lo = mid; break; }
+                tries = 2u;
+                mid = add(mid, i_(1));
+                continue;
+            }
+            lo = mid;
+        } else if (tries == 3u) { h = sub(mid, i_(1)); }
+        tries = 3u;
         mid = add(lo, half_up(sub(h, lo)));
     }
-    return lo;
+    // chem.rs: a hide that has lost water to steam.
+    if (s.hide && (mode == 0u || mode == 2u) && gt0(lo) && !lt(t, i_(C_BOIL))) { best.marks |= 8u; }
+    return best;
 }
 fn pyrolysis_rate(x: C, s: S) -> I {
     if (!gt0(x.solid[VOLATILE])) { return I(0u, 0u); }
-    let full = divi(mul(s.full_mass, s.comp_vol), 1000);
+    let full = divs(mul(s.full_mass, s.comp_vol), 1000);
     var cap = I(0u, 0u);
     if (permeable(x, s)) {
         // chem.rs: over the residence time from what it held when it caught.
-        cap = narrow(wdiv(wdiv(mulw(had_volatile(x, s), mul(mx(s.sigma, i_(1)), i_(C_TICK))), widen(i_(C_RESIDENCE))), widen(i_(1000))));
+        cap = narrow(wdivs(wdiv(mulw(had_volatile(x, s), mul(mx(s.sigma, i_(1)), i_(C_TICK))), widen(i_(C_RESIDENCE))), 1000));
     } else {
-        cap = narrow(wdiv(wdiv(wdiv(mulw(full, i_(C_CHAR_UM_PER_MIN * C_TICK)), widen(i_(60000))), widen(i_(C_CELL_MM))), widen(i_(1000))));
+        cap = narrow(wdivs(wdivs(wdivs(mulw(full, i_(C_CHAR_UM_PER_MIN * C_TICK)), 60000), C_CELL_MM), 1000));
     }
     let kinetic = mn(of_f(rate(RP.pyro, k_index(surface_temperature(x, s))), x.solid[VOLATILE]), mx(cap, i_(1)));
     var reached = I(0u, 0u);
     if (fine_fuel(x, s) && x.front > 0u) {
         // chem.rs: the lit fuel burns over the residence time until it has burnt.
         let had = had_volatile(x, s);
-        let lit = narrow(wdiv(mulw(had, i_(i32(x.front))), widen(i_(65535))));
+        let lit = narrow(wdivs(mulw(had, i_(i32(x.front))), 65535));
         let unburnt = mx(sub(lit, mx(sub(had, x.solid[VOLATILE]), I(0u, 0u))), I(0u, 0u));
-        reached = mn(narrow(wdiv(mulw(cap, i_(i32(x.front))), widen(i_(65535)))), unburnt);
+        reached = mn(narrow(wdivs(mulw(cap, i_(i32(x.front))), 65535)), unburnt);
     }
     return mn(mx(kinetic, reached), x.solid[VOLATILE]);
 }
 struct Holds { holds: bool, could: I, anchored: I }
 fn flame_holds(x: C, s: S, pilot: bool) -> Holds {
     let tg = gas_temp(x);
-    let could = mn(x.gas[FUEL], divi(muli(x.gas[O2], 1000), C_O2_PER_FUEL));
-    let o2_needed = narrow(wdiv(mulw(could, i_(C_O2_PER_FUEL)), widen(i_(1000))));
+    let could = mn(x.gas[FUEL], divs(muli(x.gas[O2], 1000), C_O2_PER_FUEL));
+    let o2_needed = narrow(wdivs(mulw(could, i_(C_O2_PER_FUEL)), 1000));
     let air_cap = sub(gas_capacity(x), muli(x.gas[FUEL], C_GAS_SH[FUEL]));
     let sheet_cap = add(muli(could, C_GAS_SH[FUEL]), narrow(wdiv(mulw(air_cap, o2_needed), widen(mx(x.gas[O2], i_(1))))));
     let rise = e_over_c(muli(could, C_GAS_CHEM_FUEL), mx(sheet_cap, i_(1)));
@@ -461,28 +528,23 @@ fn mixing_at(scale: u32) -> I {
 // front hasn't reached, gas burns only in the share it has.
 fn at_front(x: C, s: S, mixable: I) -> I {
     if (fine_fuel(x, s) && gt0(x.solid[VOLATILE]) && x.front < 65535u && lt(surface_temperature(x, s), i_(C_IGNITION))) {
-        return narrow(wdiv(mulw(mixable, i_(i32(x.front))), widen(i_(65535))));
+        return narrow(wdivs(mulw(mixable, i_(i32(x.front))), 65535));
     }
     return mixable;
 }
 
-// chem.rs's per_ng: nJ a µg boiled from a store at t to bring it to 100 °C
-// (the other store at t_o; see water_moves).
-fn per_ng(x: C, s: S, t: I, t_o: I, skin: bool) -> I {
-    let scap = skin_capacity(x, s);
-    let tcap = mx(solid_capacity(x, s), i_(1));
-    var s_num = tcap;
-    if (gt0(scap)) { if (skin) { s_num = scap; } else { s_num = sub(tcap, scap); } }
-    let cw_boil = cap_t(muli(i_(1000), C_WATER_SH), i_(C_BOIL));
-    let cw_o = cap_t(muli(i_(1000), C_WATER_SH), t_o);
-    return sub(sub(add(muli(i_(C_LATENT), 1000), cap_t(muli(i_(1000), C_GAS_SH[VAP]), t)), mul_div(cw_boil, s_num, tcap)), mul_div(cw_o, sub(tcap, s_num), tcap));
-}
-fn dry_core(x: C, s: S) -> I { var d = x; d.water = I(0u, 0u); return core_capacity(d, s); }
+// The core's capacity without its water and ice (chem::burn_faces,
+// chem::react_cell): both are booked between the surface and the core as
+// they go.
+fn dry_core(x: C, s: S) -> I { var d = x; d.water = I(0u, 0u); d.ice = I(0u, 0u); return core_capacity(d, s); }
 // chem::front_may_start.
 fn front_may_start(x: C, s: S) -> bool { return x.front == 0u && !x.lit && fine_fuel(x, s) && gt0(x.solid[VOLATILE]); }
-fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touched: bool, held: bool) {
-    // chem::react_inner: a flame's reach or this tick's held flame is a pilot.
-    let pilot = reach > 0u || held;
+// chem::react_inner, in two kernels: compilers put all of a kernel in one
+// piece, and one of the whole reaction is more than Chromium's software card
+// gets through. First the front, the heat between solid and gas and the
+// water; gives the surface's temperature before its evaporation, which the
+// drops still ask for. Only where there is room for gas is there more to do.
+fn react_first(x: ptr<function, C>, s: S, ambient: I, pilot: bool, wind: I, touched: bool) -> I {
     let was_lit = (*x).lit;
     (*x).lit = false;
     // chem::react_inner: a front only where fire is (bug 94).
@@ -500,8 +562,8 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         let tg = gas_temp(*x);
         let h = mul(surface_h(s.sigma, tg, ambient), s.sigma);
         var g = I(0u, 0u);
-        if (open_water(*x)) { g = divi(muli(water_surface_h(wind), C_FACE_MM2), 1000); }
-        else { g = narrow(wdiv(mulw(h, inner_surface_mm2(*x, s)), widen(i_(1000)))); }
+        if (open_water(*x)) { g = divs(muli(water_surface_h(wind), C_FACE_MM2), 1000); }
+        else { g = narrow(wdivs(mulw(h, inner_surface_mm2(*x, s)), 1000)); }
         var q = g_dt_tick(g, sub(tg, ts));
         let held = select((*x).solid_energy, (*x).skin, porous_skin);
         let shared_t = e_over_c(add(sub((*x).energy, latent(*x)), held), add(cs, cg));
@@ -542,92 +604,171 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         (*x).solid_energy = add((*x).solid_energy, q);
         (*x).skin = sub((*x).skin, q);
     }
-    if (!gt0(ml)) { return; }
+    // (No room for gas, as in a pond's full cell: only freezing and melting,
+    // steps 4 and 5 below.)
+    let no_gas = !gt0(ml);
 
     // Water.
-    // chem.rs's three steps toward equilibrium, in its order: boiling at the
-    // surface, boiling in the core, then evaporation or dew at the surface
-    // as it is after them. Each step works out what it would move and the
-    // one call of water_at_rest caps it: one call site keeps the shader
-    // small (three inlined copies took lavapipe's compiler ~2 GB more).
-    var ts = surface_temperature(*x, s);
+    // chem.rs's steps toward equilibrium, in its order: boiling at the
+    // surface (0), boiling in the core (1), evaporation or dew at the surface
+    // as it is after them (2), ice going as vapour (3), then freezing or
+    // melting in the surface layer (4) and in the core (5;
+    // freeze_and_melt). Each step works out what it would move and the
+    // one call of water_at_rest caps it. One call site for that and for each
+    // long division keeps the shader small (three inlined copies took
+    // lavapipe's compiler ~2 GB more, and Chromium's never finished).
     let skin_cap0 = skin_capacity(*x, s);
-    var sat = I(0u, 0u);
-    for (var step = 0u; step < 3u; step++) {
-        var want = I(0u, 0u);
-        var mode = 0u;
-        var t = ts;
-        if (step == 0u) {
-        if (gt0((*x).water) && lt(i_(C_BOIL), ts) && !opaque(*x, s)) {
-            var scap = skin_capacity(*x, s); if (!gt0(scap)) { scap = solid_capacity(*x, s); }
-            let excess = cap_t(scap, sub(ts, i_(C_BOIL)));
-            var held = (*x).water;
-            if (gt0(skin_cap0)) { held = narrow(wdiv(mulw((*x).water, skin_cap0), widen(mx(solid_capacity(*x, s), i_(1))))); }
-            let per = per_ng(*x, s, ts, solid_temperature(*x, s), true);
-            let dm = mn(mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), mx(held, i_(1))), (*x).water);
-            want = dm; mode = 0u; t = ts;
-        }
-        } else if (step == 1u) {
-        let tc = solid_temperature(*x, s);
-        if (gt0((*x).water) && gt0(skin_cap0) && lt(i_(C_BOIL), tc)) {
-            let excess = cap_t(core_capacity(*x, s), sub(tc, i_(C_BOIL)));
-            let per = per_ng(*x, s, tc, surface_temperature(*x, s), false);
-            let dm = mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), (*x).water);
-            want = dm; mode = 2u; t = tc;
-        }
-        } else {
-            ts = surface_temperature(*x, s);
-            t = ts;
-            sat = divi(sat_mul(saturated_at(ts), ml), 1000);
-        if (gt0((*x).water) && lt(ts, i_(C_BOIL)) && lt((*x).gas[VAP], sat) && !(s.hide && !open_water(*x))) {
-            let room = sub(sat, (*x).gas[VAP]);
-            let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
-            let skin_cap = skin_capacity(*x, s);
-            var held = (*x).water;
-            if (gt0(skin_cap)) { held = mx(narrow(wdiv(mulw((*x).water, skin_cap), widen(mx(solid_capacity(*x, s), i_(1))))), i_(1)); }
-            var dm = I(0u, 0u);
-            if (open_water(*x)) {
-                let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
-                let sat_l = saturated_at(ts);
-                dm = mn(narrow(wdiv(wadd(mulw(mx(sub(sat_l, air), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000)))), room);
-            } else {
-                dm = narrow(wdiv(mulw(room, speed), widen(i_(C_FINE_SIGMA * 4))));
-                if ((*x).living && gt0(s.tissue)) { dm = transpiration(*x, s, ts, ml, dm); }
+    // (The surface as evaporation finds it: what the mist below asks for.)
+    var ts_then = I(0u, 0u);
+    for (var step = select(0u, 4u, no_gas); step < 6u; step++) {
+        let boiling = step < 2u;
+        let core = step == 1u || step == 5u;
+        let subl = step == 3u;
+        let phase = step >= 4u;
+        // The water it is about: ice, where that goes as vapour.
+        let here = select((*x).water, (*x).ice, subl);
+        if (step != 2u && !gt0(here) && !(phase && gt0((*x).ice))) { continue; }
+        if (subl && !iszero((*x).water)) { continue; }
+        let scap = skin_capacity(*x, s);
+        let tcap = solid_capacity(*x, s);
+        let whole = mx(tcap, i_(1));
+        if (step == 4u && !gt0(scap)) { continue; }
+        let open = select(open_water(*x), iszero(solid_mass(*x)), subl);
+        let wet = gt0(here);
+        // The boiling store's share of the solid's capacity (all of it
+        // without a surface layer).
+        var store = whole;
+        if (gt0(scap)) { store = select(scap, sub(whole, scap), core); }
+        // This step's long divisions, a·b/d, each from those before it, by
+        // one call in a loop: a call for each made the kernel too much for
+        // Chromium's compiler.
+        var share = I(0u, 0u); // the solid's share of the cell
+        var tc = I(0u, 0u);    // the core's temperature
+        var ts = I(0u, 0u);    // the surface's
+        var t = I(0u, 0u);     // the boiling (or freezing) store's
+        var all = here;        // what there is to move, and
+        var held = I(0u, 0u);  // the surface layer's part of it
+        // chem.rs's per_ng: nJ a µg boiled from a store at t to bring it to
+        // 100 °C (the other store at its own temperature; see water_moves).
+        var per = I(0u, 0u);
+        var each = I(0u, 0u);  // what the excess heat boils (freezes, melts), or the vapour in a litre
+        for (var k = 0u; k < 7u; k++) {
+            if ((!boiling && (k == 4u || k == 5u)) || (phase && k == 0u)) { continue; }
+            var a = I(0u, 0u); var b = i_(1000000); var d = whole;
+            switch (k) {
+                case 0u: { a = sub(ONE_F, s.porosity); b = mx(solid_mass(*x), I(0u, 0u)); d = s.full_mass; }
+                case 1u, 2u: { let h = store_of(*x, s, 2u - k); a = h.heat; d = h.cap; if (!gt0(d)) { a = I(0u, 0u); } }
+                case 3u: { a = all; b = select(scap, whole, phase && core); }
+                case 4u: { a = cap_t(muli(i_(1000), C_WATER_SH), i_(C_BOIL)); b = store; }
+                case 5u: { a = cap_t(muli(i_(1000), C_WATER_SH), select(tc, ts, core)); b = sub(whole, store); }
+                default: {
+                    a = (*x).gas[VAP]; b = i_(1000); d = ml;
+                    if (boiling) {
+                        var cap = tcap;
+                        if (core) { cap = sub(tcap, scap); } else if (gt0(scap)) { cap = scap; }
+                        a = cap_t(cap, sub(t, i_(C_BOIL)));
+                        d = mx(add(per, add(muli(i_(C_LATENT), 1000), cap_t(muli(i_(1000), C_GAS_SH[VAP]), t))), i_(1));
+                    }
+                    // chem::freeze_and_melt's `guess`: the store's heat past 0 °C over L_f.
+                    if (phase) { a = cap_t(select(scap, sub(tcap, scap), core), abs_(sub(i_(C_MELT), t))); b = i_(1); d = i_(max(C_LATENT_FUSION, 1)); }
+                }
             }
-            want = mn(mn(dm, held), (*x).water); mode = 0u;
-        } else if (lt(ts, i_(C_BOIL)) && lt(sat, (*x).gas[VAP]) && (open_water(*x) || gt0(solid_mass(*x)))) {
-            let excess = sub((*x).gas[VAP], sat);
-            let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
-            var dm = I(0u, 0u);
-            if (open_water(*x)) {
-                let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
-                let sat_l = saturated_at(ts);
-                dm = narrow(wdiv(wadd(mulw(mx(sub(air, sat_l), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000))));
-            } else if (opaque(*x, s)) {
-                // chem.rs: pore gas condenses to equilibrium in the tick (bug 36).
-                dm = excess;
-            } else {
-                dm = narrow(wdiv(mulw(excess, speed), widen(i_(C_FINE_SIGMA * 4))));
+            if (iszero(d)) { a = d; d = i_(1); }
+            let w = wdiv(mulw(a, b), widen(d));
+            let q = narrow(w);
+            switch (k) {
+                case 0u: { share = clamp_share(w); }
+                case 1u: { tc = q; }
+                case 2u: { ts = q; t = select(ts, tc, core); }
+                case 3u: { held = q; }
+                case 4u, 5u: { per = sub(per, q); }
+                default: { each = q; }
             }
+            if (k == 2u && boiling && !lt(i_(C_BOIL), t)) { break; }
+            if (k == 2u && phase) {
+                all = I(0u, 0u);
+                if (lt(t, i_(C_MELT)) && lt(i_(C_FREEZES_ABOVE), t)) { all = (*x).water; }
+                else if (lt(i_(C_MELT), t)) { all = (*x).ice; }
+                if (!gt0(all)) { break; }
+            }
+        }
+        if (step == 2u) { ts_then = ts; }
+        let opaque_now = !permeable_at(s, share);
+        var sat_l = I(0u, 0u);
+        var sat = I(0u, 0u);
+        var go = false;
+        var dew = false;
+        if (boiling) { go = wet && lt(i_(C_BOIL), t) && select(!opaque_now, gt0(skin_cap0), core); }
+        else if (phase) { go = gt0(all); }
+        else if (lt(ts, i_(select(C_BOIL, C_MELT, subl)))) {
+            // Against what water holds in the air on it, then, below 0 °C, ice
+            // (frost; ice itself only against ice).
+            for (var over = select(0u, 1u, subl); over < 2u; over++) {
+                if (over == 1u && !lt(ts, i_(C_MELT))) { break; }
+                sat_l = saturated_over(ts, over == 1u);
+                sat = divs(sat_mul(sat_l, ml), 1000);
+                go = (over == 0u || subl) && wet && lt((*x).gas[VAP], sat) && !(s.hide && !open_water(*x));
+                if (go) { break; }
+            }
+            dew = !subl && !go && lt(sat, (*x).gas[VAP]) && (open || gt0(solid_mass(*x)));
+        }
+        if (!go && !dew) { continue; }
+        var mode = select(select(0u, 1u, dew), 2u, core);
+        if (subl) { mode = 3u; }
+        if (phase) { mode = select(4u, 6u, lt(i_(C_MELT), t)) + select(0u, 1u, core); }
+        var want = each;
+        if (!boiling && !phase) {
+            let gap = abs_(sub(sat, (*x).gas[VAP]));
+            // Fine fuel's faces, faster for more of them.
+            var free = narrow(wdivs(mulw(gap, mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1))), C_FINE_SIGMA * 4));
+            // chem.rs: pore gas condenses to equilibrium in the tick (bug 36).
+            if (dew && opaque_now) { free = gap; }
+            // chem.rs's transpiration: a living leaf's tissue water goes only
+            // through its stomata.
+            let tissue = divs(mul(solid_mass(*x), s.tissue), 1000);
+            let held_back = !dew && !open && (*x).living && gt0(s.tissue) && !wult(mulw(here, i_(1000)), mulw(tissue, i_(C_TURGID_PERMILLE)));
+            want = free;
+            if (open || held_back) {
+                var swept_ul = I(0u, 0u);
+                if (open) { swept_ul = water_swept_ul(wind); }
+                else { swept_ul = narrow(wdiv_million(wmul_small(mulw(s.stomata, inner_surface_at(s, share)), i_(C_TICK)))); }
+                // (Inside a leaf the air is damp as over water, frozen or not.)
+                if (subl && !open) { sat_l = saturated_at(ts); }
+                let through = narrow(wdiv_million(wadd(mulw(mx(signed(sub(sat_l, each), dew), I(0u, 0u)), swept_ul), widen(i_(500000)))));
+                if (open) { want = through; }
+                else {
+                    let surface = mn(free, mx(sub(here, tissue), I(0u, 0u)));
+                    want = add(surface, mn(through, sub(free, surface)));
+                }
+            }
+            want = mn(want, gap);
+        }
+        if (dew) {
             // No more than the pores (or, for open water, the cell) have room
             // for (fv-core's Cell::water_capacity: 1 g a mL of what the solid
-            // leaves free).
-            let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
-            want = mn(mn(dm, excess), room); mode = 1u;
-        }
+            // leaves free), less the water and ice there.
+            want = mn(want, mx(sub(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(share, C_CELL_VOLUME_ML)), 1000000), (*x).water), (*x).ice), I(0u, 0u)));
+        } else {
+            // Only the water the surface layer holds can leave (freeze, melt) from it.
+            if (phase) { want = mx(held, i_(1)); }
+            else if (!core && gt0(scap)) { want = mn(want, mx(held, i_(1))); }
+            want = mn(want, all);
         }
         // Never past equilibrium (chem.rs, WO31 bugs 14 and the flash).
-        if (gt0(want)) {
-            let m = water_at_rest(*x, s, ml, want, t, mode);
-            if (s.hide && step < 2u && gt0(m)) { (*x).hide_marks |= 8u; }
-            if (mode == 0u) { evaporate(x, s, m, t); } else if (mode == 1u) { condense(x, s, m); } else { boil_from_core(x, s, m, t); }
-        }
+        if (gt0(want)) { *x = water_at_rest(*x, s, ml, want, t, mode, each); }
     }
-    if ((*x).substance == 0u && iszero((*x).water) && iszero(solid_mass(*x)) && !iszero((*x).solid_energy)) {
+    return ts_then;
+}
+
+// The rest: drops, pyrolysis, char, flame and soot. `ts`: what `react_first`
+// gave, `ml` the cell's room for gas before it.
+fn react_second(x: ptr<function, C>, s: S, ambient: I, reach: u32, pilot: bool, ts_before: I, ml: I) {
+    var ts = ts_before;
+    if ((*x).substance == 0u && iszero((*x).water) && iszero((*x).ice) && iszero(solid_mass(*x)) && !iszero((*x).solid_energy)) {
         (*x).energy = add((*x).energy, (*x).solid_energy);
         (*x).solid_energy = I(0u, 0u);
     }
-    sat = divi(sat_mul(saturated_at(gas_temp(*x)), ml), 1000);
+    let sat = divs(sat_mul(saturated_at(gas_temp(*x)), ml), 1000);
     let surface_takes = (open_water(*x) || gt0(solid_mass(*x))) && le(ts, gas_temp(*x));
     // chem::react_cell: half way to the excess, never past equilibrium.
     // The CPU's two steps can't both run in one tick: forming mist moves
@@ -639,13 +780,13 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
     var to_drops = false;
     if (lt(sat, (*x).gas[VAP]) && !surface_takes) {
         mist_hi = sub((*x).gas[VAP], sat);
-        mist_half = divi(mist_hi, 2);
+        mist_half = divs(mist_hi, 2);
         to_drops = true;
     } else if (gt0((*x).gas[DROPS]) && lt((*x).gas[VAP], sat)) {
         // No more than the gas's sensible heat pays for.
-        let pays = divi(mx(sub((*x).energy, latent(*x)), I(0u, 0u)), C_LATENT);
+        let pays = divs(mx(sub((*x).energy, latent(*x)), I(0u, 0u)), C_LATENT);
         mist_hi = mn((*x).gas[DROPS], pays);
-        mist_half = mn(divi(sub(sat, (*x).gas[VAP]), 2), mist_hi);
+        mist_half = mn(divs(sub(sat, (*x).gas[VAP]), 2), mist_hi);
     }
     if (gt0(mist_half)) {
         var dm = mist_at_rest(*x, ml, mist_half, to_drops);
@@ -654,14 +795,15 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         (*x).gas[DROPS] = add((*x).gas[DROPS], dm);
     }
     // chem.rs: drops among blades settle on them (DROP_FALL_UM_S).
-    if (gt0((*x).gas[DROPS]) && gt0(solid_mass(*x)) && permeable(*x, s)) {
-        let up = divi(inner_surface_mm2(*x, s), 4);
+    // (Not on any above boiling.)
+    if (gt0((*x).gas[DROPS]) && gt0(solid_mass(*x)) && permeable(*x, s) && !lt(i_(C_BOIL), surface_temperature(*x, s))) {
+        let up = divs(inner_surface_mm2(*x, s), 4);
         let num = wmul_small(mulw(muli((*x).gas[DROPS], C_DROP_FALL_UM_S), up), i_(C_TICK));
         var dm = narrow(wdiv(num, mulw(mx(ml, i_(1)), i_(1000000000))));
-        let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
+        let room = mx(sub(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), (*x).ice), I(0u, 0u));
         dm = mn(mn(dm, (*x).gas[DROPS]), room);
         if (gt0(dm)) {
-            water_moves(x, s, neg_(dm), true);
+            water_moves(x, s, neg_(dm), true, C_WATER_SH);
             let e = cap_t(muli(dm, C_GAS_SH[DROPS]), gas_temp(*x));
             (*x).gas[DROPS] = sub((*x).gas[DROPS], dm);
             (*x).water = add((*x).water, dm);
@@ -682,7 +824,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         if (w == 0u) { store = (*x).skin; } else if (w == 1u) { store = (*x).solid_energy; }
         // Nor below the surroundings' temperature; in fine fuel the water
         // goes with it (chem::dry_pay, chem::surface_above).
-        let pay = add(add(mx(sub(i_(C_GAS_CHEM_FUEL), s.volatile_chemical), I(0u, 0u)), div(add(mul(mx(ts, I(0u, 0u)), s.sh), i_(999999)), i_(1000000))), dry_pay(*x, s, ts));
+        let pay = add(add(mx(sub(i_(C_GAS_CHEM_FUEL), s.volatile_chemical), I(0u, 0u)), div_million(add(mul(mx(ts, I(0u, 0u)), s.sh), i_(999999)))), dry_pay(*x, s, ts));
         var dm = pyrolysis_rate(*x, s);
         var cap = skin_capacity(*x, s);
         if (!gt0(cap)) { if (has_solid(*x)) { cap = solid_capacity(*x, s); } else { cap = gas_capacity(*x); } }
@@ -698,7 +840,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
             add_surface(x, s, neg_(sub(muli(dm, C_GAS_CHEM_FUEL), mul(dm, s.volatile_chemical))));
             if (fine_fuel(*x, s) && gt0((*x).water)) {
                 let wet = narrow(wdiv(mulw(dm, (*x).water), widen(mx(add((*x).solid[VOLATILE], dm), i_(1)))));
-                evaporate(x, s, wet, ts);
+                *x = water_moved(*x, s, wet, ts, 0u);
             }
         }
     }
@@ -709,17 +851,17 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         let kinetic = div(mul(of_f(rate(RP.char_b, ks), (*x).solid[CHAR]), mn((*x).gas[O2], fresh)), fresh);
         var area = i_(C_FACE_MM2);
         if (permeable(*x, s)) { area = inner_surface_mm2(*x, s); }
-        let o2_reach = narrow(wdiv(wdiv(mulw(area, (*x).gas[O2]), widen(mx(ml, i_(1)))), widen(i_(400))));
-        let diffusion = divi(muli(o2_reach, 2 * C_O2_PER_C_DEN), C_O2_PER_C_NUM);
+        let o2_reach = narrow(wdivs(wdiv(mulw(area, (*x).gas[O2]), widen(mx(ml, i_(1)))), 400));
+        let diffusion = divs(muli(o2_reach, 2 * C_O2_PER_C_DEN), C_O2_PER_C_NUM);
         let want = mn(kinetic, diffusion);
-        let dm = mn(want, divi(muli((*x).gas[O2], 2 * C_O2_PER_C_DEN), C_O2_PER_C_NUM));
+        let dm = mn(want, divs(muli((*x).gas[O2], 2 * C_O2_PER_C_DEN), C_O2_PER_C_NUM));
         if (gt0(dm)) {
-            let ox = divi(muli(dm, C_O2_PER_C_NUM), 2 * C_O2_PER_C_DEN);
+            let ox = divs(muli(dm, C_O2_PER_C_NUM), 2 * C_O2_PER_C_DEN);
             solid_to_gas(x, s, dm, i_(C_CHAR_SH), ts);
             (*x).solid[CHAR] = sub((*x).solid[CHAR], dm);
             (*x).gas[O2] = sub((*x).gas[O2], ox);
             let co_energy = sub(muli(dm, C_CHAR_CHEM), muli(dm, C_CHAR_TO_CO));
-            let as_fuel = mn(div(co_energy, i_(C_GAS_CHEM_FUEL)), add(dm, ox));
+            let as_fuel = mn(divs(co_energy, C_GAS_CHEM_FUEL), add(dm, ox));
             (*x).gas[FUEL] = add((*x).gas[FUEL], as_fuel);
             (*x).gas[CO2] = add((*x).gas[CO2], sub(add(dm, ox), as_fuel));
             add_surface(x, s, sub(muli(dm, C_CHAR_CHEM), muli(as_fuel, C_GAS_CHEM_FUEL)));
@@ -735,14 +877,14 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         let mixed = select(I(0u, 0u), mixable, fh.holds);
         let want = select(mn(kinetic, mixable), mixed, fh.holds);
         let soot_pm = i_(C_SOOT_FORMED_PERMILLE);
-        let by_o2 = div(muli(divi(muli((*x).gas[O2], 1000), C_O2_PER_FUEL), 1000), mx(sub(i_(1000), soot_pm), i_(1)));
+        let by_o2 = div(muli(divs(muli((*x).gas[O2], 1000), C_O2_PER_FUEL), 1000), mx(sub(i_(1000), soot_pm), i_(1)));
         let dm = mn(want, by_o2);
         if (gt0(dm)) {
-            let soot = divi(mul(dm, soot_pm), 1000);
+            let soot = divs(mul(dm, soot_pm), 1000);
             let burnt = sub(dm, soot);
-            let ox = mn(divi(muli(burnt, C_O2_PER_FUEL), 1000), (*x).gas[O2]);
+            let ox = mn(divs(muli(burnt, C_O2_PER_FUEL), 1000), (*x).gas[O2]);
             let products = add(burnt, ox);
-            let co2 = divi(muli(products, C_CO2_SHARE), 1000);
+            let co2 = divs(muli(products, C_CO2_SHARE), 1000);
             (*x).gas[FUEL] = sub((*x).gas[FUEL], dm);
             (*x).gas[O2] = sub((*x).gas[O2], ox);
             (*x).gas[SOOT] = add((*x).gas[SOOT], soot);
@@ -758,7 +900,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
             // A flame glows by its radiant share of the heat (chem's
             // RADIANT_PERMILLE); rad sends what its gas doesn't already.
             if (gt0(mixed)) {
-                let light = divi(muli(heat_r, C_RADIANT_PERMILLE), 1000);
+                let light = divs(muli(heat_r, C_RADIANT_PERMILLE), 1000);
                 (*x).flame = add((*x).flame, mn(light, sub(heat_r, to_solid)));
                 (*x).lit = true;
                 flame_heat = heat_r;
@@ -775,11 +917,11 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         let fill = mx(mn(narrow(wdiv(mulw(flame_heat, i_(1000)), mulw(i_(C_FLAME_UJ_PER_ML), gml))), i_(1000)), I(0u, 0u));
         let cool = of_f(rate(RP.soot_b, k), (*x).gas[SOOT]);
         let hot = mx(mn(of_f(rate(RP.soot_b, k_index(i_(C_FLAME_GLOW))), (*x).gas[SOOT]), of_f(mixing_at(reach), (*x).gas[SOOT])), cool);
-        let rate_s = narrow(wdiv(wadd(mulw(hot, fill), mulw(cool, sub(i_(1000), fill))), widen(i_(1000))));
+        let rate_s = narrow(wdivs(wadd(mulw(hot, fill), mulw(cool, sub(i_(1000), fill))), 1000));
         let want = narrow(wdiv(mulw(rate_s, mn((*x).gas[O2], fresh)), widen(fresh)));
-        let dm = mn(want, divi(muli((*x).gas[O2], C_O2_PER_C_DEN), C_O2_PER_C_NUM));
+        let dm = mn(want, divs(muli((*x).gas[O2], C_O2_PER_C_DEN), C_O2_PER_C_NUM));
         if (gt0(dm)) {
-            let ox = divi(muli(dm, C_O2_PER_C_NUM), C_O2_PER_C_DEN);
+            let ox = divs(muli(dm, C_O2_PER_C_NUM), C_O2_PER_C_DEN);
             (*x).gas[SOOT] = sub((*x).gas[SOOT], dm);
             (*x).gas[O2] = sub((*x).gas[O2], ox);
             (*x).gas[CO2] = add((*x).gas[CO2], add(dm, ox));
@@ -801,11 +943,11 @@ fn wmul_small(a: W, b: I) -> W {
 }
 
 fn inert_air(x: C, s: S) -> bool {
-    if (x.substance != 0u || x.lit || !iszero(solid_mass(x)) || !iszero(x.water) || !iszero(x.solid_energy)) { return false; }
+    if (x.substance != 0u || x.lit || !iszero(solid_mass(x)) || !iszero(x.water) || !iszero(x.ice) || !iszero(x.solid_energy)) { return false; }
     if (!iszero(x.gas[FUEL]) || !iszero(x.gas[SOOT]) || !iszero(x.gas[DROPS])) { return false; }
     let ml = gas_volume_ml(x, s);
     if (!gt0(ml)) { return false; }
-    return le(x.gas[VAP], divi(sat_mul(saturated_at(gas_temp(x)), ml), 1000));
+    return le(x.gas[VAP], divs(sat_mul(saturated_at(gas_temp(x)), ml), 1000));
 }
 
 fn wind_over(c: u32) -> I {
@@ -814,8 +956,8 @@ fn wind_over(c: u32) -> I {
         let dn = step(c, a, false, true);
         uv[a] = (vminus(c, a, dn) + vplus(c, a)) / 2;
     }
-    let sq = u32(uv[0] * uv[0] + uv[1] * uv[1]);
-    return isqrt(I(sq, 0u));
+    // (In 64 bits: 32 end at 46 m/s.)
+    return isqrt(add(muli(i_(uv[0]), uv[0]), muli(i_(uv[1]), uv[1])));
 }
 
 // ── fat burning in the air beside it (chem::beside, face_burn, burn_faces) ──
@@ -828,13 +970,13 @@ fn wind_over(c: u32) -> I {
 // at it a cell. Only run while fat may be
 // anywhere; the reaction is told by RP.pad0. After that word, one per slot:
 // whether fat may burn there (chem::bricks_near_fat); elsewhere every cell
-// is closed.
+// is closed. (Its second bit: a coarse brick's, which the reaction leaves.)
 const BESIDE_AIR: u32 = 0xffffffffu;
 @compute @workgroup_size(64)
 fn beside_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
-    if (atomicLoad(&acc[ctl(CTL_FLAGS + 4u + c / 512u)]) == 0u) {
+    if ((atomicLoad(&acc[ctl(CTL_FLAGS + 4u + c / 512u)]) & 1u) == 0u) {
         atomicStore(&acc[6u * c + 3u], 0u);
         return;
     }
@@ -849,16 +991,16 @@ fn beside_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let w = surface_store(x, s);
         var held = x.energy;
         if (w == 0u) { held = x.skin; } else if (w == 1u) { held = x.solid_energy; }
-        let pay = mx(div(add(mul(s.sh, ts), i_(999999)), i_(1000000)), i_(1));
-        let offer = mn(mn(pyrolysis_rate(x, s), divi(div(mx(held, I(0u, 0u)), pay), 6)), divi(x.solid[VOLATILE], 6));
+        let pay = mx(div_million(add(mul(s.sh, ts), i_(999999))), i_(1));
+        let offer = mn(mn(pyrolysis_rate(x, s), divs(div(mx(held, I(0u, 0u)), pay), 6)), divs(x.solid[VOLATILE], 6));
         if (gt0(offer)) { a = offer.x; kind = ts.x | (x.substance << 24u); atomicStore(&acc[ctl(CTL_FLAGS + 3u)], 1u); }
     } else {
-        // (No solid and no water: open, so air can blow through it.)
-        var held = 0u;
+        // (No solid, water or ice: open, so air can blow through it.)
+        var held = state[sg(c, 14u)] | state[sg(c, 15u)];
         for (var f = 2u; f < 10u; f++) { held |= state[sg(c, f)]; }
         if (held == 0u) {
             let o = gas_at(P.in_copy, c, O2);
-            if (!lt(o, i_(12))) { a = divi(o, 12).x; kind = BESIDE_AIR; }
+            if (!lt(o, i_(12))) { a = divs(o, 12).x; kind = BESIDE_AIR; }
         }
     }
     atomicStore(&acc[6u * c + 2u], a);
@@ -885,8 +1027,8 @@ fn burn_faces(c: u32, x: ptr<function, C>, own: S) {
         } else {
             let s = subst(k >> 24u);
             let m = mn(I(theirs, 0u), divi(muli(I(mine, 0u), 1000), s.burn_o2));
-            let used = divi(muli(m, s.burn_o2), 1000);
-            let made = divi(muli(m, s.burn_co2), 1000);
+            let used = divs(muli(m, s.burn_o2), 1000);
+            let made = divs(muli(m, s.burn_co2), 1000);
             (*x).gas[O2] = sub((*x).gas[O2], used);
             (*x).gas[CO2] = add((*x).gas[CO2], made);
             (*x).gas[VAP] = add((*x).gas[VAP], sub(used, made));
@@ -905,32 +1047,90 @@ fn burn_faces(c: u32, x: ptr<function, C>, own: S) {
     }
 }
 
+// RP.pad0: 1 if fat may burn anywhere, 2 if some slots are coarse bricks'.
+// P.steps: with more than one, the rounds each fill of the flames' reach had
+// just before: if either had not come to a standstill in them, nothing is
+// written (the solids are written in place), and the host sees the flags.
 @compute @workgroup_size(64)
 fn react_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
+    if (P.steps > 1u && (atomicLoad(&acc[ctl(P.steps - 1u)]) | atomicLoad(&acc[ctl(2u * P.steps - 1u)])) != 0u) { return; }
     // cell.rs HELD_FLAME_BIT: this tick's held flame. `load` keeps only the
     // saved marks, so `store` below clears it, as chem::react_inner does.
-    let held = (state[sg(c, 1u)] & 16u) != 0u;
+    let held = (state[sg(c, 1u)] & 256u) != 0u;
     var x = load(c);
+    if ((RP.pad0 & 2u) != 0u && (atomicLoad(&acc[ctl(CTL_FLAGS + 4u + c / 512u)]) & 2u) != 0u) {
+        // (With the mark `load` drops: the reaction doesn't clear it there.)
+        let marks = state[sg(c, 1u)];
+        store(c, x);
+        state[sg(c, 1u)] = marks;
+        atomicStore(&acc[6u * c], 0u);
+        return;
+    }
     let s = subst(x.substance);
-    if (RP.pad0 != 0u && atomicLoad(&acc[ctl(CTL_FLAGS + 3u)]) != 0u) { burn_faces(c, &x, s); }
+    if ((RP.pad0 & 1u) != 0u && atomicLoad(&acc[ctl(CTL_FLAGS + 3u)]) != 0u) { burn_faces(c, &x, s); }
+    var more = 0u;
     if (!inert_air(x, s)) {
         var wind = I(0u, 0u);
         if (open_water(x)) { wind = wind_over(c); }
         let word = limits[2u * c + RP.pad1];
-        let reach = word & REACH_MASK;
         let touched = (word & TOUCHES_IGNITION) != 0u && front_may_start(x, s);
-        let core_before = dry_core(x, s);
-        react_inner(&x, s, ambient(), reach, wind, touched, held);
-        let core_after = dry_core(x, s);
-        if (lt(core_after, core_before) && gt0(core_capacity(x, s))) {
-            // chem::react_cell: at the core's temperature before it shrank.
-            let lost = sub(core_before, core_after);
-            let moved = cap_t(lost, e_over_c(x.solid_energy, add(core_capacity(x, s), lost)));
-            x.solid_energy = sub(x.solid_energy, moved);
-            add_surface(&x, s, moved);
-        }
+        // chem::react_inner: a flame's reach or this tick's held flame is a pilot.
+        let pilot = (word & REACH_MASK) > 0u || held;
+        let ambient = air_ref(c, x, permeable(x, s)).t;
+        // (Its room for gas as the reaction meets it, at most 1000 mL.)
+        let ml = mx(gas_volume_ml(x, s), I(0u, 0u));
+        more = 1u | select(0u, 2u, pilot) | (ml.x << 8u);
+        atomicStore(&acc[6u * c + 1u], ambient.x);
+        let ts = react_first(&x, s, ambient, pilot, wind, touched);
+        atomicStore(&acc[6u * c + 4u], ts.x);
+        atomicStore(&acc[6u * c + 5u], ts.y);
+    }
+    // Vapour past a compact cell's 32 bits may still turn into drops in the
+    // second half: what is over goes there (the whole of it is at most 100 kg,
+    // so 5 bits of it).
+    if (more != 0u && P.compact != 0u && x.gas[VAP].y < 16384u) {
+        more |= x.gas[VAP].y << 18u;
+        x.gas[VAP].y = 0u;
+    }
+    atomicStore(&acc[6u * c], more);
+    store(c, x);
+}
+
+// The reaction's second half, from what the first left (`P.in_copy`, the
+// solids in place) and into it. Each cell's word 0 in `acc` says whether
+// there is more to do (1), under a pilot (2), from
+// bit 8 on its room for gas then, mL, and from bit 18 on the vapour a compact
+// cell has no bits for; word 1 the air's temperature it is measured against
+// (that and the room from before its water moved); words 4 and 5 hold
+// `react_first`'s temperature. (Words 2 and 3, `beside_main`'s, the first
+// half still reads.)
+const_assert C_CELL_VOLUME_ML < 1024;
+@compute @workgroup_size(64)
+fn react_second_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cell_of(id);
+    if (c >= P.slots * 512u) { return; }
+    if (P.steps > 1u && (atomicLoad(&acc[ctl(P.steps - 1u)]) | atomicLoad(&acc[ctl(2u * P.steps - 1u)])) != 0u) { return; }
+    let more = atomicLoad(&acc[6u * c]);
+    if (more == 0u) { return; }
+    var x = load(c);
+    x.gas[VAP].y |= more >> 18u;
+    let s = subst(x.substance);
+    // (Only fire takes from the dry core: it is as the first half met it.)
+    let core_before = dry_core(x, s);
+    let ml = I((more >> 8u) & 1023u, 0u);
+    if (gt0(ml)) {
+        let ts = I(atomicLoad(&acc[6u * c + 4u]), atomicLoad(&acc[6u * c + 5u]));
+        react_second(&x, s, I(atomicLoad(&acc[6u * c + 1u]), 0u), limits[2u * c + RP.pad1] & REACH_MASK, (more & 2u) != 0u, ts, ml);
+    }
+    let core_after = dry_core(x, s);
+    if (lt(core_after, core_before) && gt0(core_capacity(x, s))) {
+        // chem::react_cell: at the core's temperature before it shrank.
+        let lost = sub(core_before, core_after);
+        let moved = cap_t(lost, e_over_c(x.solid_energy, add(core_capacity(x, s), lost)));
+        x.solid_energy = sub(x.solid_energy, moved);
+        add_surface(&x, s, moved);
     }
     store(c, x);
 }
@@ -967,7 +1167,7 @@ fn air_ref(c: u32, x: C, perm: bool) -> AirRef {
     if (table[o] == 0u) { return AirRef(ambient(), i_(C_FRESH_TOTAL)); }
     let water = open_water(x);
     if (water || !perm) {
-        let m = select(o + 4u, o + 6u, !water && gt0(x.water));
+        let m = select(o + 4u, o + 6u, !water && (gt0(x.water) || gt0(x.ice)));
         return AirRef(I(table[o + 3u], 0u), tb(m));
     }
     let z = table[table[o + 8u] + c / 512u] + c % 512u / 64u;
@@ -992,8 +1192,11 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!wet && perm) { t_cond = t; }
     var water_g = I(0u, 0u);
     if (wet) {
-        let half_um = mx(divi(x.water, 2 * C_FACE_MM2), i_(500));
-        water_g = div(mul(i_(C_WATER_COND * C_FACE_MM2), i_(1000)), half_um);
+        // Its depth with its ice; a frozen layer conducts as the two mixed by mass.
+        let all = add(x.water, x.ice);
+        let half_um = mx(divs(all, 2 * C_FACE_MM2), i_(500));
+        let k = div(add(muli(x.water, C_WATER_COND), muli(x.ice, C_ICE_COND)), mx(all, i_(1)));
+        water_g = div(mul(muli(k, C_FACE_MM2), i_(1000)), half_um);
     }
     let t_skin = surface_temperature(x, s);
     let gas_ml = gas_volume_ml(x, s);
@@ -1006,7 +1209,7 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (reach > 0u && gt0(gas_ml)) { release = flame_release_gpu(x, s, reach); }
     let flame_fill = mn(narrow(wdiv(mulw(release, i_(1000)), mulw(i_(C_FLAME_UJ_PER_ML), mx(gas_ml, i_(1))))), i_(1000));
     let excess_e = mx(sub(sub(x.energy, latent(x)), cap_t(gas_capacity(x), amb)), I(0u, 0u));
-    let flame_heat = select(I(0u, 0u), divi(excess_e, 6), flaming || gt0(flame_fill));
+    let flame_heat = select(I(0u, 0u), divs(excess_e, 6), flaming || gt0(flame_fill));
     var fuel_g = I(0u, 0u);
     if (has_vol && gt0(s.sigma)) {
         var area = i_(C_FACE_MM2);
@@ -1015,7 +1218,7 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
         fuel_g = mul_div(h, area, i_(1000));
     }
     var reached = i_(1000);
-    if (fine_fuel(x, s) && lt(t_skin, i_(C_IGNITION))) { reached = divi(muli(i_(i32(x.front)), 1000), 65535); }
+    if (fine_fuel(x, s) && lt(t_skin, i_(C_IGNITION))) { reached = divs(muli(i_(i32(x.front)), 1000), 65535); }
     var gm = I(0u, 0u);
     for (var j = 0u; j < 7u; j++) { gm = add(gm, x.gas[j]); }
     // gas mass − fits, signed (short of it draws: transport::side_ref), or
@@ -1025,7 +1228,7 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let half = muli(k, 2 * C_CELL_MM);
     let cap_cond = select(core_capacity(x, s), gas_capacity(x), !wet && perm);
     put_side(c, array<I, 14>(t, t_cond, t_skin, gas_ml, half, over, flame_t, flame_heat, flame_fill, fuel_g, reached, water_g, cap_cond, skin_capacity(x, s)),
-        select(0u, 1u, perm) | select(0u, 2u, wet) | (amb.x << 2u));
+        select(0u, 1u, perm) | select(0u, 2u, wet) | select(0u, 4u, shut(x)) | (amb.x << 3u));
 }
 
 // ── flame_reach on the GPU ─────────────────────────────────────────────────
@@ -1134,9 +1337,11 @@ fn brick_hash_main(@builtin(global_invocation_id) id: vec3<u32>) {
     var h = mix64(I(b, 0u));
     for (var l = 0u; l < 512u; l++) {
         let x = load(slot * 512u + l);
-        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks) << 16u) | (x.front << 24u), (x.front >> 8u) | (x.caught << 8u)));
+        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.marks) << 16u) | (x.front << 24u), (x.front >> 8u) | (x.caught << 8u)));
         for (var j = 0u; j < 3u; j++) { h = hstep(h, x.solid[j]); }
         h = hstep(h, x.water);
+        // (rng.rs's Hasher::cell: ice only where there is some.)
+        if (!iszero(x.ice)) { h = hstep(h, I(x.ice.x, x.ice.y ^ 0x1ce00000u)); }
         for (var k = 0u; k < 7u; k++) { h = hstep(h, x.gas[k]); }
         h = hstep(h, x.energy);
         h = hstep(h, x.solid_energy);
@@ -1144,8 +1349,8 @@ fn brick_hash_main(@builtin(global_invocation_id) id: vec3<u32>) {
         h = hstep(h, x.nuclear);
     }
     h = mix64(h);
-    tallies[2u * b] = h.x;
-    tallies[2u * b + 1u] = h.y;
+    limits[tally(2u * b)] = h.x;
+    limits[tally(2u * b + 1u)] = h.y;
 }
 
 // ── each flame patch's eddy size (chem::flame_reach's second half) ──────────
@@ -1256,7 +1461,7 @@ fn release_sum(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // D* in mm for a heat release of `release` µJ a tick (the table's partition point).
 fn dstar_mm(release: I) -> u32 {
-    let q = narrow(wdiv(mulw(release, i_(1000)), widen(i_(C_TICK))));
+    let q = narrow(wdivs(mulw(release, i_(1000)), C_TICK));
     // How many entries are ≤ q (the table rises with D*).
     var lo = 0u; var hi = C_MAX_EDDY_CM + 1u;
     while (lo < hi) {

@@ -22,14 +22,17 @@
 //! radiation run again with more, from the cells it gathered.
 
 use crate::pool::{Buf, Item, PoolDiffusion};
-use crate::rad::{map_words, Back, GpuRadiation, PoolLayout};
+use crate::rad::{map_words, Back, Fit, GpuRadiation, Pool, PoolLayout};
 use crate::{ms, Timings};
 use fv_core::flow::Flow;
 use fv_core::rad::{Light, Sky};
-use fv_core::sim::{Need, Sim};
+use fv_core::sim::Need;
+#[cfg(not(target_arch = "wasm32"))]
+use fv_core::sim::Sim;
 use fv_core::world::{World, BRICK_CELLS};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use crate::wait::Instant;
 
 pub struct GpuTick {
     pub pool: PoolDiffusion,
@@ -73,6 +76,8 @@ impl GpuTick {
     }
 
     /// Puts it in `sim`: the whole-tick hook, and (resident) the cells hook.
+    /// (Not on a page, whose GPU handles stay on its thread and can't be waited for.)
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install(self, sim: &mut Sim) -> Arc<Mutex<GpuTick>> {
         let resident = self.resident;
         let g = Arc::new(Mutex::new(self));
@@ -99,7 +104,7 @@ impl GpuTick {
                 for &b in &edited {
                     assert!(self.fresh[b], "brick {b} was changed on the CPU without being brought up to date first (Sim::sync)");
                     let runs = self.pool.brick_runs(self.pool.slot_of[b]);
-                    let words = self.pool.pack_brick(&w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS]);
+                    let words = self.pool.pack_brick(&w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS]).expect("a gas mass outside the compact cell's u32 range");
                     for (k, ((o, _), v)) in runs.iter().zip(&words).enumerate() {
                         let at = if k < 2 { c as usize * self.pool.copy_words + o } else { *o };
                         self.pool.queue.write_buffer(&self.pool.state, (at * 4) as u64, bytemuck::cast_slice(v));
@@ -111,7 +116,6 @@ impl GpuTick {
             None => { self.pool.upload(w, &mut t); 0 }
         };
         let mask = self.rad.prepare(w, sky, light, &mut t);
-        self.rad.stand_ins(w);
         let t0 = Instant::now();
         let nb = flow.vel.len();
         let (tw, sw) = (self.pool.tally_words(), self.pool.copy_words + self.pool.solid_words());
@@ -124,7 +128,7 @@ impl GpuTick {
         // The wind as it was (see `PoolDiffusion::tick`).
         let wind = (flow.wind, flow.wind_now);
         let (items, out) = self.pool.tick_items(w, flow, max_steps, start, fl);
-        self.rad.write_params(w, mask, Some(out));
+        self.rad.write_params(w, light, mask, Pool::Whole(out));
         let mut back = Vec::new();
         if !self.resident {
             back.push(Item::Copy(Buf::State, out as usize * self.pool.copy_words, Buf::Read, 0, self.pool.copy_words));
@@ -157,7 +161,7 @@ impl GpuTick {
             enc = self.pool.device.create_command_encoder(&Default::default());
         }
         let t1 = Instant::now();
-        self.rad.encode(&mut enc, mask, true);
+        self.rad.encode(&mut enc, mask, true, false);
         if self.profile {
             self.pool.queue.submit([enc.finish()]);
             self.pool.wait();
@@ -167,17 +171,19 @@ impl GpuTick {
         }
         let t1 = Instant::now();
         self.pool.encode(&mut enc, &back);
-        let rwords = self.rad.encode_read(&mut enc, mask, what, !self.resident);
+        let mut plan = self.rad.encode_read(&mut enc, mask, what, !self.resident);
         t.prepare += ms(t0) - waited;
         t.compute += waited;
         let t0 = Instant::now();
         self.pool.queue.submit([enc.finish()]);
         let mut data = self.pool.read_words(fg + 7);
-        let mut rdata = map_words(&self.pool.device, self.rad.read_buffer(), rwords);
+        let mut rdata = map_words(&self.pool.device, self.rad.read_buffer(), plan.words);
         t.compute += ms(t0);
         if self.profile { self.stage_ms[2] = ms(t1) }
-        self.last_words = fg + 7 + rwords;
-        if data[fg..fg + 4].iter().any(|&f| f != 0) || self.pool.agg_stale(&data[fg + 5..fg + 7]) {
+        self.last_words = fg + 7 + plan.words;
+        // (Where sleeping pieces' cells stand in the grid for the light, `World::radiate_as`,
+        // the tick goes phase by phase too: the card's own state has the grid's cells.)
+        if !w.radiate_as.is_empty() || data[fg..fg + 4].iter().any(|&f| f != 0) || self.pool.agg_stale(&data[fg + 5..fg + 7]) {
             // A fill hadn't stood still, or the coarse correction was built
             // for other open cells: the tick again, phase by phase, from the
             // state it started from.
@@ -208,20 +214,19 @@ impl GpuTick {
             self.last = t;
             return;
         }
-        while !self.rad.fits(&rdata, rwords) {
+        while !matches!(crate::wait::block(self.rad.fits(&rdata, &plan)), Fit::Yes) {
             // Too few packet slots: radiation again (from the cells it
             // gathered, which the pool's state no longer is), with more.
             self.reruns[1] += 1;
             let t0 = Instant::now();
-            self.rad.write_params(w, mask, Some(out));
+            self.rad.write_params(w, light, mask, Pool::Whole(out));
             let mut enc = self.pool.device.create_command_encoder(&Default::default());
-            self.rad.encode(&mut enc, mask, false);
+            self.rad.encode(&mut enc, mask, false, false);
             self.pool.encode(&mut enc, &back);
-            let again = self.rad.encode_read(&mut enc, mask, what, !self.resident);
-            assert_eq!(again, rwords);
+            plan = self.rad.encode_read(&mut enc, mask, what, !self.resident);
             self.pool.queue.submit([enc.finish()]);
             data = self.pool.read_words(fg + 7);
-            rdata = map_words(&self.pool.device, self.rad.read_buffer(), rwords);
+            rdata = map_words(&self.pool.device, self.rad.read_buffer(), plan.words);
             t.compute += ms(t0);
         }
         let t0 = Instant::now();
@@ -230,7 +235,7 @@ impl GpuTick {
         PoolDiffusion::unpack_flow(&data[fl..fg], flow);
         self.pool.add_tallies(w, &data[tb..tb + tw]);
         if !self.resident { self.unpack_cells(w, &data, 0) }
-        self.rad.unpack(w, light, &rdata, mask, what, !self.resident);
+        self.rad.unpack(w, light, &rdata, &plan);
         self.pool.set_newest(Some(out));
         if self.resident {
             self.on_gpu = Some(out);

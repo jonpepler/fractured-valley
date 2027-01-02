@@ -706,7 +706,9 @@ fn a_fire_in_the_valley_never_drives_a_store_negative() {
 /// before, it took 1 630 kJ/kg at 15 °C.)
 #[test]
 fn a_puddle_draws_the_latent_heat_of_its_temperature() {
-    for start in [0i64, 5, 15] {
+    // (From 1 °C, not 0: a film at 0 °C that evaporation cools freezes and
+    // holds at 0 °C, giving up its latent heat of fusion, since freezing.)
+    for start in [1i64, 5, 15] {
         let t = celsius(start);
         let mut w = World::new(1, 1, 1, 1, t);
         let subs = w.subs.clone();

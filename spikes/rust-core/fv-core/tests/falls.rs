@@ -107,6 +107,24 @@ fn a_post_falls_on_the_sparse_pool_while_the_window_moves() { window_fall(false)
 #[test]
 fn a_post_dropped_against_a_sleeping_block_comes_to_rest() { window_fall(true) }
 
+/// Takes `gone` and `char_gone` µg of volatile matter and char out of a leg,
+/// as a fire would, and gives the heat that went with them (µJ). The leg
+/// stays as warm as it was. (The heat went by the share of the dry wood
+/// gone, which left its water behind without any, at 39 K: and water
+/// freezes, since the engine has ice.)
+fn burn_away(c: &mut Cell, subs: &[Substance], gone: i64, char_gone: i64) -> i64 {
+    let caps = |c: &Cell| { let (s, t) = (c.skin_capacity(subs).0.max(0), c.solid_capacity(subs).0); (s, t - s) };
+    let was = caps(c);
+    c.solid[VOLATILE].0 -= gone;
+    c.solid[CHAR].0 -= char_gone;
+    let is = caps(c);
+    let take = |e: i64, was: i64, is: i64| e - (e as i128 * is as i128 / was.max(1) as i128) as i64;
+    let (skin, core) = (take(c.skin.0, was.0, is.0), take(c.solid_energy.0, was.1, is.1));
+    c.skin.0 -= skin;
+    c.solid_energy.0 -= core;
+    skin + core
+}
+
 fn window_fall(cut_all: bool) {
     const DX: usize = 40;
     let mut w = World::new(80 + DX, 40, 24, 3, celsius(18));
@@ -128,13 +146,7 @@ fn window_fall(cut_all: bool) {
             for z in 4..6 { for y in 19..21 { for (x, rate) in [(DX + 19, 120i64), (DX + 20, 60)] {
                 let c = sim.world.get_mut(x, y, z);
                 let (gone, char_gone) = (c.solid[VOLATILE].0 * rate / 1000, c.solid[CHAR].0 * rate / 2000);
-                let solid = c.solid[0].0 + c.solid[1].0 + c.solid[2].0;
-                let take = |e: i64| (e as i128 * (gone + char_gone) as i128 / solid.max(1) as i128) as i64;
-                let heat = take(c.skin.0) + take(c.solid_energy.0);
-                c.skin.0 -= take(c.skin.0);
-                c.solid_energy.0 -= take(c.solid_energy.0);
-                c.solid[VOLATILE].0 -= gone;
-                c.solid[CHAR].0 -= char_gone;
+                let heat = burn_away(c, &subs, gone, char_gone);
                 sim.books.commands -= heat as i128;
                 sim.books.commands -= (gone * 15_600 + char_gone * 32_800) as i128;
                 sim.books.commands_mass -= (gone + char_gone) as i128;
@@ -249,15 +261,10 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
         for tick in 0..1_500u64 {
             if tick < 300 {
                 for z in 4..6 { for y in [16, 17, 22, 23].map(|v| v + OFF) { for x in [16, 17, 22, 23].map(|v| v + OFF) {
+                    let subs = sim.world.subs.clone();
                     let c = sim.world.get_mut(x, y, z);
                     let (gone, char_gone) = (c.solid[VOLATILE].0 * 120 / 1000, c.solid[CHAR].0 * 60 / 1000);
-                    let solid = c.solid[0].0 + c.solid[1].0 + c.solid[2].0;
-                    let take = |e: i64| (e as i128 * (gone + char_gone) as i128 / solid.max(1) as i128) as i64;
-                    let heat = take(c.skin.0) + take(c.solid_energy.0);
-                    c.skin.0 -= take(c.skin.0);
-                    c.solid_energy.0 -= take(c.solid_energy.0);
-                    c.solid[VOLATILE].0 -= gone;
-                    c.solid[CHAR].0 -= char_gone;
+                    let heat = burn_away(c, &subs, gone, char_gone);
                     sim.books.commands -= heat as i128 + (gone * 15_600 + char_gone * 32_800) as i128;
                     sim.books.commands_mass -= (gone + char_gone) as i128;
                 }}}
@@ -704,7 +711,8 @@ fn burning_leaves_caught_high_up_fall_one_by_one() {
     for z in 4..24 { for y in 6..24 { for x in (6..26).filter(|x| x % 3 != 2) { w.set(x, y, z, rod) } } }
     for [x, y] in [[11, 10], [17, 10], [14, 14]] { w.set(x, y, 13, stone) }
     bond_all(&mut w, natural_bonds);
-    for [x, y] in [[11, 10], [17, 10], [14, 14]] { w.get_mut(x, y, 14).water = Mass(WATER_PER_CELL.0 / 2) }
+    // (At the day's 18 °C: with no heat put in with it, water would be at 0 K.)
+    for [x, y] in [[11, 10], [17, 10], [14, 14]] { let c = w.get_mut(x, y, 14); c.water = Mass(WATER_PER_CELL.0 / 2); c.set_temperature(celsius(18), &subs) }
     let mut sim = Sim::new(w, Sky::NIGHT);
     let hot = Cell::solid_of(LEAVES, 1000, 100, celsius(400), &subs);
     let heap: Vec<([i32; 3], Cell)> = (0..5).flat_map(|y| (0..9).map(move |x| [x, y, 0])).map(|o| (o, hot)).collect();
@@ -4039,6 +4047,96 @@ fn a_hot_log_in_deep_leaves_finds_room_to_burn() {
     assert_eq!(lies, 0, "leaves left hanging in the air");
     assert!(in_grid && sim.bodies.litter_moved >= 1, "it went into the grid where it lay, {} cells of leaves pushed aside", sim.bodies.litter_moved);
     assert_eq!(sim.bodies.heat_snap_failed, 0);
+}
+
+/// A table with one leg on the ground past the world's side, any side, rests on both legs, as the
+/// solver's ground goes on there (bug 92: the balance rule saw only the leg inside, and tipped it
+/// again and again). It lies there the same after a save and load.
+#[test]
+fn a_table_with_a_leg_past_a_side_rests_on_it() {
+    for side in [[-1i64, 0], [1, 0], [0, -1], [0, 1]] {
+        let mut w = World::new(20, 20, 12, 1, celsius(18));
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &w.subs.clone());
+        for z in 0..4 { for y in 0..20 { for x in 0..20 { w.set(x, y, z, stone) } } }
+        // Nine cells long from the side in, three wide, a leg at each end.
+        let table: Vec<[usize; 3]> = (0..9i64).flat_map(|k| (8..11i64).flat_map(move |j| (4..7usize).map(move |z| (k, j, z)))).filter(|c| c.2 == 6 || c.0 == 0 || c.0 == 8).map(|(k, j, z)| {
+            let far = |s: i64| (if s < 0 { k } else { 19 - k }) as usize;
+            if side[0] != 0 { [far(side[0]), j as usize, z] } else { [j as usize, far(side[1]), z] }
+        }).collect();
+        for q in &table { w.set(q[0], q[1], q[2], stone) }
+        bond_all(&mut w, natural_bonds);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut t = Default::default();
+        sim.bodies.detach(&mut sim.world, &table, &mut t);
+        sim.books.record(&t);
+        let h = sim.bodies.pieces[0].handle;
+        let b = &mut sim.bodies.physics.bodies[h];
+        let to = b.translation() + fv_core::bodies::Vector::new(side[0] as f32 * 0.3, side[1] as f32 * 0.3, 0.0);
+        b.set_translation(to, true);
+        for tick in 0..60 {
+            step(&mut sim);
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "side {side:?}, tick {tick}");
+        }
+        assert_eq!((sim.bodies.in_flight(), sim.bodies.tipped, sim.bodies.left, sim.bodies.slept_unheld), (false, 0, 0, 0), "side {side:?}: it rests");
+        let mut back = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+        for tick in 0..40 {
+            step(&mut sim);
+            step(&mut back);
+            assert_eq!(sim.hash(), back.hash(), "side {side:?}, {tick} ticks after a save and load");
+        }
+        assert!(!sim.bodies.in_flight() && sim.bodies.tipped == 0, "side {side:?}: it rests on");
+    }
+}
+
+/// Hot twigs that fell onto a living stem under a branch's leaves, walls all round but for a bed of
+/// grass on one side, push that grass along and burn there, whichever side it is (bug 93: not on
+/// every side did they look). Not with a wall between.
+#[test]
+fn hot_twigs_on_a_stem_find_room_in_the_grass_on_any_side() {
+    for (side, walled) in [[-1i64, 0], [1, 0], [0, -1], [0, 1]].into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let mut w = World::new(16, 16, 16, 3, celsius(18));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+        let grass = Cell::solid_of(GRASS, 1000, 600, celsius(18), &subs);
+        let leaves = Cell { living: true, ..Cell::solid_of(LEAVES, 1000, 1_400, celsius(18), &subs) };
+        let stem = Cell { living: true, ..Cell::solid_of(KINDLING, 40, 600, celsius(18), &subs) };
+        let hot = Cell::solid_of(KINDLING, 1000, 80, celsius(600), &subs);
+        for y in 0..16 { for x in 0..16 { for z in 0..8 { w.set(x, y, z, stone) } } }
+        // Two cells in a row across the side, the stem's and one of grass; beside them two rows of
+        // grass, and one bare. Over all but that hang leaves, on a branch in the wall.
+        let along = [side[1].unsigned_abs() as usize, side[0].unsigned_abs() as usize];
+        let row = [[8usize, 8], [8 + along[0], 8 + along[1]]];
+        for (k, q) in row.iter().enumerate() {
+            for out in -1..4 {
+                let b = [(q[0] as i64 + out * side[0]) as usize, (q[1] as i64 + out * side[1]) as usize];
+                if walled && out == 1 { continue }
+                for z in 5..7 { w.set(b[0], b[1], z, if out < 0 { Cell::solid_of(WOOD, 1000, 900, celsius(18), &subs) } else if out < 3 { leaves } else { Cell::air(celsius(18), &subs) }) }
+                if out < 0 { continue }
+                w.set(b[0], b[1], 7, Cell::air(celsius(18), &subs));
+                w.set(b[0], b[1], 4, if out == 3 { Cell::air(celsius(18), &subs) } else if out == 0 && k == 0 { stem } else { grass });
+            }
+            w.set(q[0], q[1], 9, hot);
+        }
+        bond_all(&mut w, natural_bonds);
+        w.get_mut(8, 8, 9).bonds = if along[0] == 1 { fv_core::cell::BOND_X } else { fv_core::cell::BOND_Y };
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        for tick in 0..60 {
+            step(&mut sim);
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "side {side:?}, tick {tick}");
+        }
+        eprintln!("side {side:?}: {} tries to go into the grid, {} failed, {} tufts pushed aside", sim.bodies.heat_snaps, sim.bodies.heat_snap_failed, sim.bodies.litter_moved);
+        if walled {
+            let beyond = sim.world.cells.iter().enumerate().filter(|(i, c)| {
+                let ((ox, oy, _), (x, y, _)) = (sim.world.brick_origin(i / fv_core::world::BRICK_CELLS), World::local_xyz(i % fv_core::world::BRICK_CELLS));
+                c.substance == KINDLING && (((ox + x) as i64 - 8) * side[0] + ((oy + y) as i64 - 8) * side[1]) > 0
+            }).count();
+            assert_eq!((sim.bodies.litter_moved, beyond), (0, 0), "side {side:?}: through the wall");
+            continue;
+        }
+        assert!(sim.bodies.litter_moved > 0, "side {side:?}: grass pushed aside");
+        assert_eq!((sim.bodies.heat_snap_failed, sim.bodies.pieces.len()), (0, 0), "side {side:?}: it found no room");
+        assert!(sim.world.get(8, 8, 4).solid_mass().0 > 0, "side {side:?}: the stem stands");
+    }
 }
 
 /// Leaves still on a dead tree's twig aren't litter: a hot log lying in them leaves them be.

@@ -186,19 +186,27 @@ const LET_GO_WIND: [i64; 2] = [2_000, 0];
 /// into them; with the limit kept, it moves on into new bricks whenever
 /// the same fire free does, and keeps burning while that one does.
 #[test]
-fn a_held_fire_let_go_again_carries_on() { let_go("a_held_fire_let_go_again_carries_on", Some(LET_GO_WIND)) }
+fn a_held_fire_let_go_again_carries_on() { let_go("a_held_fire_let_go_again_carries_on", LET_GO_WIND) }
 
-/// [`a_held_fire_let_go_again_carries_on`] in the valley's own light air,
-/// as it was before b7143ad: a marginal scene (one brick decides it), kept
-/// beside the breeze because the two have shown bug 111 at different times.
+/// The lightest wind in which this fire, free, moves on (0.3 m/s, where
+/// "light air" starts on the Beaufort scale).
+const LIGHT_AIR: [i64; 2] = [300, 0];
+
+/// [`a_held_fire_let_go_again_carries_on`] in light air: a marginal scene
+/// (one brick decides it), kept beside the breeze because the two have shown
+/// bug 111 at different times. In the valley's own still air, where it was
+/// until 2 Jan, the free fire no longer reaches a new brick since drops of
+/// mist settle on nothing hotter than boiling, a thin slab warms as one and
+/// landings share their air, so it showed nothing. At 0.3 m/s: free 1 new
+/// brick, held 0 (bug 111). At 0.6 m/s: free 2, held 1.
 #[test]
-fn a_held_fire_let_go_again_carries_on_in_light_air() { let_go("a_held_fire_let_go_again_carries_on_in_light_air", None) }
+fn a_held_fire_let_go_again_carries_on_in_light_air() { let_go("a_held_fire_let_go_again_carries_on_in_light_air", LIGHT_AIR) }
 
-fn let_go(name: &str, wind: Option<[i64; 2]>) {
+fn let_go(name: &str, wind: [i64; 2]) {
     let (most, _, _) = unlimited(120);
     let cap = most / 5;
     let mut sim = valley(40, resident(cap));
-    if let Some(w) = wind { sim.flow.wind_mean = w }
+    sim.flow.wind_mean = wind;
     let mut t = 0;
     loop {
         sim.step();
@@ -236,7 +244,7 @@ fn let_go(name: &str, wind: Option<[i64; 2]>) {
     // flame, and this fire, free, reaches no new brick after tick 80: it
     // burns down where it is. Before it, both moved on.)
     let mut free = valley(40, resident(usize::MAX / 2));
-    if let Some(w) = wind { free.flow.wind_mean = w }
+    free.flow.wind_mean = wind;
     for _ in 0..t { free.step() }
     let free0: std::collections::BTreeSet<[i32; 3]> = fire_keys(&free).into_iter().collect();
     let s0 = solids(&sim);

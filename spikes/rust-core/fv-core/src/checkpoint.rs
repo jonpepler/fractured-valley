@@ -48,6 +48,17 @@ const OLD_MAGIC: &[u8; 4] = b"FVRC";
 const MAGIC_SPARSE: &[u8; 4] = b"FVSA";
 /// Version 9's ([`OLD_MAGIC`]).
 const OLD_MAGIC_SPARSE: &[u8; 4] = b"FVS9";
+/// Version 10's two, of a world with ice in it (`Cell::ice`): a cell with
+/// ice has [`ICE_FOLLOWS`] set in its bonds' byte and its ice, an i64,
+/// straight after its water. A world with no ice is written as FVRD or FVSA,
+/// byte for byte as before cells held ice, so a build from before ice still
+/// reads it, and refuses these by their magic instead of misreading them.
+const MAGIC_ICE: &[u8; 4] = b"FVRI";
+const MAGIC_SPARSE_ICE: &[u8; 4] = b"FVSI";
+/// The bit of a cell's bonds' byte that says its ice follows its water, in
+/// an FVRI or FVSI checkpoint (the bonds take the low three; the marks take
+/// all of theirs, [`Cell::filled`]). In any other it means nothing, as it always has.
+const ICE_FOLLOWS: u8 = 1 << 7;
 
 /// Where FVRB and FVS8 hold the wind's ramp (`Flow::wind_now`: a flag, and
 /// two words if it is there), which FVRA and FVS7 haven't: after the magic,
@@ -61,16 +72,18 @@ const OLD_WIND_RAMP_AT: usize = 4 + 6 * 8 + 73 + 8 + 4 * 8;
 const HEAD_BYTES: usize = 12;
 
 /// What this build reads, for messages.
-const READS: &str = "this build reads FVSA, FVRD, FVS9 and FVRC only";
+const READS: &str = "this build reads FVSA, FVRD, FVS9 and FVRC only (and FVSI and FVRI, where water has frozen)";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
-    w.u8(c.bonds);
+    let icy = c.ice.0 != 0;
+    w.u8(c.bonds & crate::world::ALL_BONDS | if icy { ICE_FOLLOWS } else { 0 });
     w.u8(c.marks());
     for b in c.front.to_le_bytes() { w.u8(b) }
     if !w.1 { for b in c.caught.to_le_bytes() { w.u8(b) } }
     for m in c.solid { w.i64(m.0) }
     w.i64(c.water.0);
+    if icy { w.i64(c.ice.0); w.2 = true }
     for m in c.gas { w.i64(m.0) }
     w.i64(c.energy.0);
     w.i64(c.solid_energy.0);
@@ -78,8 +91,8 @@ fn put_cell(w: &mut W, c: &Cell) {
     w.i64(c.nuclear.0);
 }
 
-/// Bytes a cell takes ([`put_cell`]); in a version 9 checkpoint, two fewer
-/// (no `caught`).
+/// Bytes a cell takes ([`put_cell`]), at least: 8 more with ice; in a
+/// version 9 checkpoint, two fewer (no `caught`).
 const CELL_BYTES: usize = 7 + 8 * (3 + 1 + GASES + 4);
 const fn cell_bytes(caught: bool) -> usize { if caught { CELL_BYTES } else { CELL_BYTES - 2 } }
 
@@ -96,11 +109,18 @@ fn get_cell(r: &mut R, subs: &[Substance], caught: bool) -> Cell {
 
 fn get_cell_raw(r: &mut R, caught: bool) -> Cell {
     let (substance, bonds, marks) = (r.u8(), r.u8(), r.u8());
+    let icy = r.ice && bonds & ICE_FOLLOWS != 0;
+    let bonds = if icy { bonds & !ICE_FOLLOWS } else { bonds };
     let mut n = Cell { substance, bonds, front: u16::from_le_bytes([r.u8(), r.u8()]), ..Cell::default() };
     if caught { n.caught = u16::from_le_bytes([r.u8(), r.u8()]) }
     n.set_marks(marks);
     for m in n.solid.iter_mut() { *m = Mass(r.i64()) }
     n.water = Mass(r.i64());
+    if icy {
+        n.ice = Mass(r.i64());
+        // (Written only where there is some: one way to write a cell.)
+        if n.ice.0 == 0 { r.fail("a cell marked as holding ice, with none") }
+    }
     for m in n.gas.iter_mut() { *m = Mass(r.i64()) }
     n.energy = Energy(r.i64());
     n.solid_energy = Energy(r.i64());
@@ -109,8 +129,9 @@ fn get_cell_raw(r: &mut R, caught: bool) -> Cell {
     n
 }
 
-/// The bytes, and whether its cells are version 9's (no `caught`).
-struct W(Vec<u8>, bool);
+/// The bytes, whether its cells are version 9's (no `caught`), and whether a
+/// cell with ice is in them ([`put_cell`]).
+struct W(Vec<u8>, bool, bool);
 impl W {
     fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()) }
     fn i64(&mut self, v: i64) { self.0.extend_from_slice(&v.to_le_bytes()) }
@@ -244,23 +265,24 @@ pub fn try_export(sim: &Sim) -> Result<Vec<u8>, Refused> {
 
 /// The checkpoint as version 9 wrote it (FVRC or FVS9, each cell without
 /// its `caught`), for tests of old saves; `None` if a cell holds one (a
-/// front alight), which version 9 can't say, or pieces are in flight, or
-/// for a generated world (its edits hold their cells' every field).
+/// front alight) or ice, which version 9 can't say, or pieces are in flight,
+/// or for a generated world (its edits hold their cells' every field).
 #[doc(hidden)]
 pub fn export_version_9(sim: &Sim) -> Option<Vec<u8>> {
     let w = &sim.world;
     if w.gen.is_some() { return None }
+    let new = |c: &Cell| c.caught > 0 || c.ice.0 > 0;
     let kept = w.kept.values().any(|k| match k {
-        crate::world::Kept::Uniform(c) => c.caught > 0,
-        crate::world::Kept::Palette { cells, .. } => cells.iter().any(|c| c.caught > 0),
-        crate::world::Kept::Mixed { base, cells } => base.caught > 0 || cells.iter().any(|(_, c)| c.caught > 0),
+        crate::world::Kept::Uniform(c) => new(c),
+        crate::world::Kept::Palette { cells, .. } => cells.iter().any(new),
+        crate::world::Kept::Mixed { base, cells } => new(base) || cells.iter().any(|(_, c)| new(c)),
     });
-    if sim.bodies.in_flight() || kept || w.cells.iter().chain([&w.outside_air]).any(|c| c.caught > 0) || sim.bodies.pieces.iter().any(|p| p.cells.iter().any(|(_, c)| c.caught > 0)) { return None }
+    if sim.bodies.in_flight() || kept || w.cells.iter().chain([&w.outside_air]).any(new) || sim.bodies.pieces.iter().any(|p| p.cells.iter().any(|(_, c)| new(c))) { return None }
     Some(export_now(sim, true))
 }
 
 fn export_now(sim: &Sim, version_9: bool) -> Vec<u8> {
-    let mut w = W(Vec::new(), version_9);
+    let mut w = W(Vec::new(), version_9, false);
     // A sparse pool is saved sparse whether or not its levels are enabled
     // yet: a generated world has no dense cells to write.
     let sparse = sim.levels.as_deref().is_some_and(|l| l.p.sparse) || !sim.world.index.full;
@@ -353,6 +375,8 @@ fn export_now(sim: &Sim, version_9: bool) -> Vec<u8> {
             let bytes = res.export(&g.gen);
             w.u64(bytes.len() as u64);
             w.0.extend_from_slice(&bytes);
+            // (Ice in an edited or a resident cell is in those bytes, whose
+            // regions say so themselves: `gen`'s `REGION_ICE`.)
         }
     }
     if wd.gen.is_none() { for c in &wd.cells { put_cell(&mut w, c) } }
@@ -463,6 +487,11 @@ fn export_now(sim: &Sim, version_9: bool) -> Vec<u8> {
         w.0.extend_from_slice(b"AIR1");
         put_cell(&mut w, &wd.outside_air);
     }
+    // Lying snow, if the layer is on (`snow::Snow::export`).
+    if let Some(s) = &sim.snow {
+        w.0.extend_from_slice(b"SNO1");
+        s.export(&mut w.0);
+    }
     // The extension slot (`Sim::ext`), if anything is in it: each entry's
     // tag, length and bytes, as they are. Before the levels: `LVL1` must be
     // last (`Levels::import` reads to the end).
@@ -499,6 +528,7 @@ fn export_now(sim: &Sim, version_9: bool) -> Vec<u8> {
         w.0.extend_from_slice(b"LVL1");
         l.export(&mut w.0);
     }
+    if w.2 { w.0[..4].copy_from_slice(if sparse { MAGIC_SPARSE_ICE } else { MAGIC_ICE }) }
     let n = w.0.len() as u64;
     w.0[4..HEAD_BYTES].copy_from_slice(&n.to_le_bytes());
     w.0
@@ -756,10 +786,11 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     if magic == b"FVS5" || magic == b"FVR8" { return Err(format!("an FVS5 or FVR8 checkpoint (from before matter new in cells pieces lie in was kept): {READS}")) }
     if magic == b"FVS6" || magic == b"FVR9" { return Err(format!("an FVS6 or FVR9 checkpoint (from before sleeping pieces kept what they lean on): {READS}")) }
     if magic == b"FVS7" || magic == b"FVRA" || magic == b"FVS8" || magic == b"FVRB" { return Err(format!("an {} checkpoint (from before a checkpoint held its own length, so one cut short could read as whole): {READS}", String::from_utf8_lossy(magic))) }
-    let sparse = magic == MAGIC_SPARSE || magic == OLD_MAGIC_SPARSE;
-    if !(sparse || magic == MAGIC || magic == OLD_MAGIC) { return Err("not a checkpoint".into()) }
+    let ice = magic == MAGIC_ICE || magic == MAGIC_SPARSE_ICE;
+    let sparse = magic == MAGIC_SPARSE || magic == MAGIC_SPARSE_ICE || magic == OLD_MAGIC_SPARSE;
+    if !(sparse || ice || magic == MAGIC || magic == OLD_MAGIC) { return Err("not a checkpoint".into()) }
     // Version 10's cells hold their `caught`; version 9's don't.
-    let caught = magic == MAGIC_SPARSE || magic == MAGIC;
+    let caught = !(magic == OLD_MAGIC_SPARSE || magic == OLD_MAGIC);
     let cell_b = cell_bytes(caught);
     // Its length, before anything else: a checkpoint cut short anywhere
     // is refused.
@@ -769,6 +800,7 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     if (bytes.len() as u64) > len { return Err(format!("trailing bytes in a checkpoint after its {len} bytes ({} in all)", bytes.len())) }
     let mut r = R::new(bytes);
     r.at = HEAD_BYTES;
+    r.ice = ice;
     let n = [r.u64(), r.u64(), r.u64()];
     let seed = r.u64();
     let tick = r.u64();
@@ -857,6 +889,7 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
                     2 => Fill::Water { um: r.u64() as u32 },
                     f => { r.ok()?; return Err(format!("unknown fill {f}")) }
                 };
+                if let Fill::Solid { bonds, .. } = fill { if bonds > crate::world::ALL_BONDS { r.ok()?; return Err("a queued command: a cell bonded in a way there isn't".into()) } }
                 if let Fill::Solid { substance, .. } = fill { if substance as usize >= subs.len() { r.ok()?; return Err(format!("a queued command: {}", crate::world::unknown_substance(substance, subs.len()))) } }
                 Command::Put { x, y, z, fill, t }
             }
@@ -961,12 +994,14 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
                 let n = r.u64();
                 for _ in 0..r.count(n, 25 + cell_b, "kept bricks") {
                     let k = [r.i64() as i32, r.i64() as i32, r.i64() as i32];
+                    // (Nobody fills a cell of the coarse level, whatever the bytes say.)
+                    let kept_cell = |r: &mut R| Cell { filled: 0, ..get_cell(r, subs, caught) };
                     let kept = match r.u8() {
-                        0 => Kept::Uniform(get_cell(&mut r, subs, caught)),
+                        0 => Kept::Uniform(kept_cell(&mut r)),
                         1 => {
                             let m = r.u64();
                             let m = r.count(m, cell_b, "a kept brick's palette");
-                            let cells: Vec<Cell> = (0..m).map(|_| get_cell(&mut r, subs, caught)).collect();
+                            let cells: Vec<Cell> = (0..m).map(|_| kept_cell(&mut r)).collect();
                             let mut at = Box::new([0u8; BRICK_CELLS]);
                             for a in at.iter_mut() { *a = r.u8() }
                             r.ok()?;
@@ -974,10 +1009,10 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
                             Kept::Palette { cells, at }
                         }
                         2 => {
-                            let base = get_cell(&mut r, subs, caught);
+                            let base = kept_cell(&mut r);
                             let m = r.u64();
                             let m = r.count(m, 8 + cell_b, "a kept brick's cells");
-                            let cells: Vec<(u16, Cell)> = (0..m).map(|_| { let l = r.u64(); if l >= BRICK_CELLS as u64 { r.fail("a kept cell beyond its brick") } (l as u16, get_cell(&mut r, subs, caught)) }).collect();
+                            let cells: Vec<(u16, Cell)> = (0..m).map(|_| { let l = r.u64(); if l >= BRICK_CELLS as u64 { r.fail("a kept cell beyond its brick") } (l as u16, kept_cell(&mut r)) }).collect();
                             r.ok()?;
                             if cells.windows(2).any(|p| p[0].0 >= p[1].0) { return Err("a kept brick's cells out of order".into()) }
                             Kept::Mixed { base, cells }
@@ -1167,6 +1202,10 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     if r.next_is(b"AIR1") {
         let subs = sim.world.subs.clone();
         sim.world.outside_air = get_cell(&mut r, &subs, caught);
+        r.ok()?;
+    }
+    if r.next_is(b"SNO1") {
+        sim.snow = crate::snow::Snow::import(&mut r, sim.world.nx / B, sim.world.ny / B).map(Box::new);
         r.ok()?;
     }
     if r.next_is(b"EXT1") {

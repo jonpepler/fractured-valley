@@ -41,7 +41,7 @@
 //! Known gap: flesh in a brick held at 40 cm (nobody near) dries only if
 //! rot looks after it; the engine keeps no air there to dry it by.
 
-use crate::cell::{Cell, CHAR};
+use crate::cell::{Cell, CHAR, VOLATILE};
 use crate::chem::BOIL;
 use crate::ledger::Books;
 use crate::substance::*;
@@ -100,12 +100,30 @@ pub fn water_activity(mc_permille: i64) -> i64 {
     990
 }
 
+/// The fat mixed into a cell of lean tissue, µg, as far as the cell shows it: the soft
+/// matter it holds beyond what goes with its bone ([`Hide::soft_part`]). A body too small
+/// for a cell of fat of its own has it so. With no bone at all there is no lean tissue for
+/// fat to be mixed into: that is food, or something else. Fat holds next to no water. (Once rot has eaten some of the lean, this says less than there is:
+/// fv-rot, which keeps count, uses its own figure for its microbes and maggots.)
+pub fn fat_in(c: &Cell, subs: &[Substance]) -> i64 {
+    let h = &subs[c.substance as usize].hide;
+    if h.soft_part == 0 || h.char_part == 0 { return 0 }
+    let lean = (c.solid[CHAR].0 as i128 * h.soft_part as i128 / h.char_part as i128) as i64;
+    let over = c.solid[VOLATILE].0 - lean;
+    // (A cell of lean tissue alone is a few µg over, by rounding.)
+    if lean > 0 && over * 1_000 > lean { over } else { 0 }
+}
+
 /// The water a cell's tissue holds, ‰ of the dry matter that takes it up
-/// ([`Hide::wettable`]; all of it for what has no hide).
-pub fn moisture(c: &Cell, subs: &[Substance]) -> i64 {
+/// ([`Hide::wettable`], less fat mixed in, [`fat_in`]; all of it for what has no hide).
+/// Its ice counts: tissue frozen through is as wet as it was.
+pub fn moisture(c: &Cell, subs: &[Substance]) -> i64 { moisture_beside(c, fat_in(c, subs), subs) }
+
+/// [`moisture`] with `fat` µg of the cell's soft matter known to be fat.
+pub fn moisture_beside(c: &Cell, fat: i64, subs: &[Substance]) -> i64 {
     let h = subs[c.substance as usize].hide;
-    let takes = if h.present() { c.solid_mass().0 as i128 * h.wettable as i128 / 1_000 } else { c.solid_mass().0 as i128 };
-    (c.water.0.max(0) as i128 * 1_000 / takes.max(1)).min(i64::MAX as i128) as i64
+    let takes = if h.present() { (c.solid_mass().0 - fat).max(0) as i128 * h.wettable as i128 / 1_000 } else { c.solid_mass().0 as i128 };
+    ((c.water.0 + c.ice.0).max(0) as i128 * 1_000 / takes.max(1)).min(i64::MAX as i128) as i64
 }
 
 /// The water of the tissue inside a drying body, ‰ as [`moisture`]: what lies
@@ -114,18 +132,28 @@ pub fn moisture(c: &Cell, subs: &[Substance]) -> i64 {
 /// next to none at the skin, so the layer holds half as much a gram as the
 /// inside does; a body all layer is twice as wet at its middle as on the
 /// whole. A large body is nearly all inside, a small one mostly layer.
-pub fn moisture_inside(w: &World, at: [usize; 3]) -> i64 {
+pub fn moisture_inside(w: &World, at: [usize; 3]) -> i64 { let c = w.get(at[0], at[1], at[2]); moisture_inside_beside(w, at, fat_in(c, &w.subs)) }
+
+/// [`moisture_inside`] with `fat` µg of the cell's soft matter known to be fat.
+pub fn moisture_inside_beside(w: &World, at: [usize; 3], fat: i64) -> i64 {
     let c = w.get(at[0], at[1], at[2]);
     let h = &w.subs[c.substance as usize].hide;
-    let mean = moisture(c, &w.subs);
-    let dry = c.solid_mass().0 as i128;
+    let mean = moisture_beside(c, fat, &w.subs);
+    let dry = (c.solid_mass().0 - fat) as i128;
     if !h.present() || dry <= 0 { return mean }
     let deep = h.crust_um as i128 * (h.fresh - mean).clamp(0, h.fresh) as i128 / h.fresh as i128; // µm
     let area = own_skin(w, at).0 as i128 * open_faces(w, at) as i128 * FACE_MM2 as i128 / 1_000; // mm²
     // A gram of the layer's dry matter takes up its own room and its water's.
-    let room = DRIED_MM3_A_G + c.water.0.max(0) as i128 * 1_000 / dry / 2; // mm³/g
+    let room = DRIED_MM3_A_G + (c.water.0 + c.ice.0).max(0) as i128 * 1_000 / dry / 2; // mm³/g
     let layer = (area * deep * 1_000 / room).min(dry); // µg: mm² × µm = 10⁻³ mm³
     (mean as i128 * 2 * dry / (2 * dry - layer)) as i64
+}
+
+/// [`THROUGH_T`] at `t`, along straight lines.
+fn warmth(t: Temperature) -> i64 {
+    let mc = (t.0 - 273_150).clamp(0, 39_999);
+    let (i, f) = ((mc / 10_000) as usize, mc % 10_000);
+    THROUGH_T[i] + (THROUGH_T[i + 1] - THROUGH_T[i]) * f / 10_000
 }
 
 /// The most water (µg, Q16) that comes up through a drying hide to one face
@@ -134,9 +162,7 @@ pub fn moisture_inside(w: &World, at: [usize; 3]) -> i64 {
 /// pace and ends at the hide's.
 fn through_crust(h: &Hide, c: &Cell, t: Temperature, subs: &[Substance], dt: i64) -> i128 {
     let crust = (h.fresh - moisture(c, subs)).clamp(1, h.fresh) as i128; // of `fresh`: the whole crust
-    let mc = (t.0 - 273_150).clamp(0, 39_999);
-    let (i, f) = ((mc / 10_000) as usize, mc % 10_000);
-    let warm = (THROUGH_T[i] + (THROUGH_T[i + 1] - THROUGH_T[i]) * f / 10_000) as i128;
+    let warm = warmth(t) as i128;
     // Water held over a cell's depth and a crust of `um` µm: share a face =
     // D·dt / (depth × crust) = D[10⁻¹⁵]·dt[ms]·10⁻⁹ / (mm·µm).
     (c.water.0 as i128 * h.through_20 as i128 * warm * dt as i128 / (1_000_000 * CELL_MM as i128 * h.crust_um as i128) * h.fresh as i128 / crust << 16) / 1_000_000
@@ -222,6 +248,12 @@ fn surface_ug_l(c: &Cell, t: Temperature, subs: &[Substance]) -> i64 {
     (sat as i128 * water_activity(moisture(c, subs)) as i128 / 1_000) as i64
 }
 
+/// The cell as drying sees it: below 0 °C a hide's water is ice, which
+/// sublimates by the same rule, so a cell with ice and no liquid water dries
+/// as if its ice were its water (the surface's vapour still over water's
+/// saturation, as `chem`'s sublimation has it).
+fn held(c: &Cell) -> Cell { if c.water.0 <= 0 && c.ice.0 > 0 { Cell { water: c.ice, ice: Mass(0), ..*c } } else { *c } }
+
 /// Water (µg, Q16) a cell loses to the air over `dt` ms by the rule above
 /// (with no hide, as a bare wet surface): never more than `max_share` (Q16)
 /// of what it holds. (Above ~35 °C with most faces open that cap binds on
@@ -230,13 +262,11 @@ fn surface_ug_l(c: &Cell, t: Temperature, subs: &[Substance]) -> i64 {
 /// step (Q16) the skin is still whole: a step in which it slips dries at the
 /// blend, not wholly at either rate.
 fn lost_q16(w: &World, at: [usize; 3], whole: i64, dt: i64, max_share: i64, air: Air, fine: &dyn Fn([usize; 3]) -> bool) -> i128 {
-    let c = w.get(at[0], at[1], at[2]);
+    let c0 = w.get(at[0], at[1], at[2]);
+    // (Its temperature from the cell as it is, its water from what it holds.)
+    let t = c0.solid_temperature(&w.subs);
+    let c = &held(c0);
     if c.solid_mass().0 <= 0 || c.water.0 <= 0 || dt <= 0 { return 0 }
-    // On a freezing day a wet cell is held just above freezing for want of
-    // ice (`weather::WET_MIN`); it dries as the frozen surface at the air's
-    // temperature that it stands for, not as a warm one.
-    let mut t = c.solid_temperature(&w.subs);
-    if air == Air::Climate && w.ambient < crate::weather::WET_MIN { t = t.min(w.ambient) }
     let surface = surface_ug_l(c, t, &w.subs);
     let (mut diff, mut open) = (0i128, 0i128);
     for (_, rho) in faces(w, at, air, fine) { open += 1; if let Some(rho) = rho { diff += (surface - rho).max(0) as i128 } }
@@ -258,6 +288,49 @@ fn lost_q16(w: &World, at: [usize; 3], whole: i64, dt: i64, max_share: i64, air:
 /// Water (µg) a cell loses over a long step of `dt` ms ([`Air::Climate`]; see
 /// the module). `whole`: the share of the step (Q16) its skin is whole.
 pub fn water_lost(w: &World, at: [usize; 3], whole: i64, dt: i64, max_share: i64) -> i64 { (lost_q16(w, at, whole, dt, max_share, Air::Climate, &|_| false) >> 16) as i64 }
+
+/// Soil this full of water, ‰ of its pores, and wetter, has water to give a body: the
+/// wilting point (fv-plants'), above which its air is over 98.8 % damp.
+const GIVES_WATER: i64 = 300;
+
+/// Water (µg) that a body buried in wet ground takes up through its hide in `dt` ms, from
+/// each soil cell beside it: by the same diffusion that dries it ([`Hide::through_20`]),
+/// from soil that holds it at next to a wet surface's pull, until it is as wet as fresh.
+/// It comes in across the layer that has dried, which grows thinner as the inside wets,
+/// so the pace holds until it is done. None into a cell with a face open to the air (a body on the
+/// ground meets it with only part of its underside: left out), and none
+/// through soil too dry to give any. `holds`: the most water it can keep (µg), where that is less than
+/// when fresh: bone holds little.
+///
+/// That water goes in as fast as it came out is [approx]: no measured rate of
+/// uptake was found.
+pub fn soaked_up(w: &World, at: [usize; 3], dt: i64, holds: i64) -> Vec<([usize; 3], i64)> {
+    let c = w.get(at[0], at[1], at[2]);
+    let h = &w.subs[c.substance as usize].hide;
+    let takes = (c.solid_mass().0 - fat_in(c, &w.subs)).max(0) as i128 * h.wettable as i128 / 1_000;
+    let lack = ((takes * h.fresh as i128 / 1_000) as i64).min(c.water_capacity(&w.subs).0).min(holds) - c.water.0 - c.ice.0;
+    if !h.present() || lack <= 0 || dt <= 0 || open_faces(w, at) > 0 { return Vec::new() }
+    let from: Vec<[usize; 3]> = (0..3).flat_map(|axis| [(axis, -1i64), (axis, 1)]).filter_map(|(axis, dir)| {
+        let mut n = at.map(|v| v as i64);
+        n[axis] += dir;
+        if !w.inside(n[0], n[1], n[2]) { return None }
+        let q = n.map(|v| v as usize);
+        let s = w.get(q[0], q[1], q[2]);
+        (s.substance == SOIL && s.water.0 * 1_000 > s.water_capacity(&w.subs).0 * GIVES_WATER).then_some(q)
+    }).collect();
+    let (area, full) = own_skin(w, at);
+    // D·dt / (depth × layer), of all the water it holds when fresh, a face: as `through_crust`.
+    let warm = warmth(c.solid_temperature(&w.subs)) as i128;
+    let face = takes * h.fresh as i128 / 1_000 * h.through_20 as i128 * warm / 1_000 * dt as i128 / (1_000_000 * CELL_MM as i128 * h.crust_um as i128) / 1_000 * area as i128 / full as i128;
+    let mut left = lack;
+    from.into_iter().map(|q| {
+        let s = w.get(q[0], q[1], q[2]);
+        let spare = (s.water.0 - s.water_capacity(&w.subs).0 * GIVES_WATER / 1_000) / 5;
+        let m = (face.min(i64::MAX as i128) as i64).min(spare).min(left).max(0);
+        left -= m;
+        (q, m)
+    }).filter(|f| f.1 > 0).collect()
+}
 
 /// The bricks (by slot) that hold fat, for [`World::fat_bricks`], and the
 /// cells that have a hide, both in slot order: one look at every cell held.
@@ -301,7 +374,7 @@ pub(crate) fn dry_all(w: &mut World, books: &mut Books, hides: &[[usize; 3]], fi
         dm = dm * cap / (cap + (dm * 2_450 * 1_000 * 60 >> 16));
         // Shared among the faces by how dry the air on each is, never past
         // what brings that air level with the surface.
-        let surface = surface_ug_l(&c, c.solid_temperature(&w.subs), &w.subs);
+        let surface = surface_ug_l(&held(&c), c.solid_temperature(&w.subs), &w.subs);
         let open: Vec<(Option<[usize; 3]>, i64)> = faces(w, at, Air::Beside, fine).filter_map(|(q, rho)| Some((q, (surface - rho?).max(0)))).filter(|f| f.1 > 0).collect();
         let total: i128 = open.iter().map(|f| f.1 as i128).sum();
         for (k, (q, short)) in open.into_iter().enumerate() {
@@ -316,15 +389,19 @@ pub(crate) fn dry_all(w: &mut World, books: &mut Books, hides: &[[usize; 3]], fi
 /// Water (`dm` µg) drying off a cell into the air of the cell `to` (None: the
 /// air at large, booked to the climate), with its share of the solid's heat
 /// (by heat capacity) and the latent heat of evaporation, taken from the
-/// cell. Returns the latent heat (µJ), or None, changing nothing, if it can't.
+/// cell. A cell whose water is all ice ([`held`]) loses ice, sublimating:
+/// the ice's chemical energy ([`ice_chemical`]) goes with the vapour too,
+/// so the cell pays the latent heat of fusion as well. Returns the latent
+/// heat the cell gave up (µJ), or None, changing nothing, if it can't.
 pub fn dry_into(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64, to: Option<[usize; 3]>) -> Option<i128> {
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
-    if dm <= 0 || dm > before.water.0 { return None }
+    let ice = before.water.0 <= 0 && before.ice.0 > 0;
+    if dm <= 0 || dm > held(&before).water.0 { return None }
     let mut c = before;
     let cap0 = c.solid_capacity(subs).0 as i128;
     let e = (c.skin.0 + c.solid_energy.0) as i128;
-    c.water.0 -= dm;
+    if ice { c.ice.0 -= dm } else { c.water.0 -= dm }
     let cap1 = c.solid_capacity(subs).0 as i128;
     let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
     shift_solid_heat(&mut c, -heat);
@@ -334,8 +411,12 @@ pub fn dry_into(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64, to: O
     // sensible heat already moved out above, the vapour's energy is L₀ +
     // c_v·T, so the cell gives up L₀ − (c_w − c_v)·T on top.
     let t = before.solid_temperature(subs).0 as i128; // mK
-    let dc = (Mass(dm) * SpecificHeat(WATER_SPECIFIC_HEAT.0 - GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0)).0 as i128; // nJ/K
-    let latent = (Mass(dm) * LATENT_HEAT_VAPOUR).0 as i128 - dc * t / 1_000_000;
+    let held_sh = if ice { ICE_SPECIFIC_HEAT } else { WATER_SPECIFIC_HEAT };
+    let dc = (Mass(dm) * SpecificHeat(held_sh.0 - GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0)).0 as i128; // nJ/K
+    // (Ice: its chemical energy leaves the books' chemical store with it, and
+    // the vapour carries it, so the cell gives up that much less.)
+    let chem = (ice_chemical(before.ice) - ice_chemical(c.ice)).0 as i128;
+    let latent = (Mass(dm) * LATENT_HEAT_VAPOUR).0 as i128 - dc * t / 1_000_000 - chem;
     if (c.skin.0 + c.solid_energy.0) as i128 <= latent { return None }
     shift_solid_heat(&mut c, -latent);
     keep_surface(&before, &mut c, subs);
@@ -343,12 +424,12 @@ pub fn dry_into(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64, to: O
     match to {
         None => {
             books.climate_gas[Gas::Vapour as usize] += dm as i128;
-            books.climate_thermal += heat + latent;
+            books.climate_thermal += heat + latent + chem;
         }
         Some(q) => {
             let mut air = *w.get(q[0], q[1], q[2]);
             air.gas[Gas::Vapour as usize].0 += dm;
-            air.energy.0 += (heat + latent) as i64;
+            air.energy.0 += (heat + latent + chem) as i64;
             if crate::world::impossible(&air, subs) { return None }
             w.set(q[0], q[1], q[2], air);
         }
@@ -400,7 +481,7 @@ mod tests {
     fn a_crust_lets_through_the_same_a_face_area_at_any_cell_size() {
         use crate::{cell::Cell, substance::*, units::*};
         let mut subs = table().to_vec();
-        let hide = Hide { whole_skin: 300, through_20: 14_400, crust_um: 1_000, fresh: 2_300, wettable: 1_000, char_part: 60 };
+        let hide = Hide { whole_skin: 300, through_20: 14_400, crust_um: 1_000, fresh: 2_300, wettable: 1_000, char_part: 60, soft_part: 0 };
         subs[SOIL as usize].hide = hide;
         let mut c = Cell::solid_of(SOIL, 1000, 0, celsius(20), &subs);
         c.water = Mass(c.solid_mass().0 / 2); // 500 ‰: 1 800 of 2 300 dried
@@ -410,6 +491,31 @@ mod tests {
         let crust = 1e-3 * 1_800.0 / 2_300.0; // m
         let fick = 14_400.0 * 1e-15 * (c.water.0 as f64 / edge.powi(3)) / crust * edge.powi(2) * 3_600.0;
         assert!((got / fick - 1.0).abs() < 1e-3, "{got} µg, not {fick}");
+    }
+
+    /// A hide frozen at −5 °C dries as its ice sublimates: ice leaves, the
+    /// cell gives up about L_v + L_f (2.8 kJ a gram), and what leaves the
+    /// cell's heat and chemical energy is what the climate takes.
+    #[test]
+    fn a_frozen_hide_sublimates_with_its_books_exact() {
+        use crate::{cell::Cell, ledger::Books, substance::*, units::*, world::World};
+        let t = celsius(-5);
+        let mut w = World::new(1, 1, 1, 1, t);
+        w.outside_air.gas[Gas::Vapour as usize] = Mass(0);
+        let mut c = Cell::solid_of(SOIL, 1000, 200, t, &w.subs);
+        (c.ice, c.water) = (c.water, Mass(0));
+        c.set_temperature(t, &w.subs);
+        w.set(0, 0, 0, c);
+        let dm = super::water_lost(&w, [0, 0, 0], 1 << 16, 86_400_000, super::MAX_SHARE);
+        assert!(dm > 0, "frozen, it still dries");
+        let total = |c: &Cell, subs: &[Substance]| c.thermal().0 as i128 + c.chemical(subs).0 as i128;
+        let mut books = Books::default();
+        let latent = super::dry_into(&mut w, &mut books, [0, 0, 0], dm, None).expect("it sublimates");
+        let d = *w.get(0, 0, 0);
+        assert_eq!((d.water, d.ice), (Mass(0), Mass(c.ice.0 - dm)), "ice left, not water");
+        assert_eq!(total(&c, &w.subs) - total(&d, &w.subs), books.climate_thermal, "books exact");
+        let per_g = latent as f64 / dm as f64; // µJ/µg = kJ/kg
+        assert!((per_g - 2_834.0).abs() < 60.0, "{per_g} kJ/kg given up");
     }
 
     /// Hides are dried on a tick after the structure check, for which a GPU's

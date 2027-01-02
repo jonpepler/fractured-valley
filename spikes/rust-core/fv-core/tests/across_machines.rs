@@ -91,7 +91,10 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // rest, from 34): was 0x31c7_41d1_cd98_9cf0. The loose pieces don't change.)
 // (Moved with bug 74, a part-full cell's solid being one slab, from
 // 0x4a79_85eb_5195_342d.)
-const LANDED: u64 = 0x5441_7ec5_7854_193b;
+// (Re-pinned when the air a landing piece puts out came to be shared by the open cells round it
+// (bugs 12 and 110): was 0x5441_7ec5_7854_193b. The same up to tick 34, when they land; then the
+// air differs, and the heat it trades. What lies where, the bonds and the 37 ticks don't change.)
+const LANDED: u64 = 0x3772_6c2d_c5c7_d46e;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {

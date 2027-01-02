@@ -15,10 +15,10 @@
 //! nitrogen the build that loads it gives poor soil, less than those before
 //! 24 December 2026 did. Cells saved keep what they had.)
 //!
-//! ## Layout (version 5, the byte 'E')
+//! ## Layout (version 7, the byte 'G')
 //!
 //! ```text
-//! "FVME"                           magic: "FVM" + the version byte
+//! "FVMG"                           magic: "FVM" + the version byte
 //! u8                               1 if rot's figures match the cells
 //! u32 n, then n × (u8 id, u8 length, name)  rot's substances in the world's table
 //! the parameters                   in declaration order
@@ -30,15 +30,18 @@
 //! Integers, little-endian, at their own width; `bool`s and tags one byte. A `Vec` or a
 //! map is a u32 length, then its items in order. Everything written is taken
 //! apart exhaustively, so a new field anywhere fails to compile here until it is
-//! saved (then raise the version). Three earlier versions still load: 'B' (until 25
+//! saved (then raise the version). Five earlier versions still load: 'B' (until 25
 //! December 2026, before plant cover), 'C' (that day, before char that rots) and 'D'
-//! (that day, when maggots kept a greenbottle's clock).
+//! (that day, when maggots kept a greenbottle's clock) and 'E' (until 29 December 2026,
+//! before urea that takes hours: none is whole in them) and 'F' (that day, before
+//! the days to come had their sunlight: they have none in them).
 //! What they lack is worked out as for a cell newly taken on. Loading refuses, and never panics on, a
 //! version it doesn't know, a bad tag, short input or bytes left over.
 
 use crate::book::Clock;
 use crate::kin::{per_year_milli, PerYear};
-use crate::{char_of, clock_from_before, subs, Ahead, Kind, Params, Patch, Rot, KINDS, NPOOLS, POOLS};
+use crate::maggots::clock_from_before;
+use crate::{char_of, subs, Ahead, Kind, Params, Patch, Rot, KINDS, LIT_M, LIT_S, NPOOLS, POOLS};
 use fv_core::cell::CHAR;
 use fv_core::ext_tags::MICROBES;
 use fv_core::sim::Sim;
@@ -46,7 +49,7 @@ use fv_core::substance::Substance;
 use fv_core::units::Temperature;
 
 /// The format's magic: "FVM" and the version.
-pub const MAGIC: &[u8; 4] = b"FVME";
+pub const MAGIC: &[u8; 4] = b"FVMG";
 
 /// Puts rot's state in the world's extension slot, for its next checkpoint.
 /// (It is part of `Sim::hash` while it lies there: [`take`] clears it.)
@@ -105,7 +108,7 @@ pub fn encode_as(rot: &Rot, sim: &Sim, version: u8) -> Vec<u8> {
     for Ahead { rain_um, air } in days {
         w.i64(*rain_um);
         w.bool(air.is_some());
-        if let Some((t, rh)) = air { w.i64(t.0); w.i64(*rh) }
+        if let Some((t, rh, sun)) = air { w.i64(t.0); w.i64(*rh); if version >= b'G' { w.i64(*sun) } }
     }
     w.i64(*day_ms);
     for v in respired.iter().chain(fermented) { w.i64(*v) }
@@ -157,7 +160,19 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
         let at = r.cell(size)?;
         let mut p = get_patch(&mut r, version)?;
         if (0..NPOOLS).any(|k| p.n[k] > p.pool[k]) { return Err(format!("fv-rot save: at {at:?} a pool holds more nitrogen than matter")) }
+        // (Urea becomes ammonium and that nitrate, each kept in 32 bits.)
+        if p.nh4 as u64 + p.no3 as u64 + p.urea as u64 > u32::MAX as u64 || p.alkali > p.nh4 { return Err(format!("fv-rot save: at {at:?} more nitrogen or alkali than a cell can hold")) }
+        if p.kind != Kind::Soil && (p.urea, p.alkali) != (0, 0) { return Err(format!("fv-rot save: urine at {at:?}, which isn't soil")) }
         if version < b'E' && p.kind == Kind::Flesh { let mut q = p.work(); q.larvae = clock_from_before(q.larvae); p = Patch::store(&q) }
+        if version < b'F' && p.kind == Kind::Flesh {
+            // Nor was the fat mixed into a small body's flesh: as far as the cell shows it.
+            let c = world.get(at[0], at[1], at[2]);
+            let mut q = p.work();
+            let fat = if q.pool[LIT_S] == 0 { fv_core::hide::fat_in(c, &world.subs).min(q.pool[LIT_M] - q.n[LIT_M]).max(0) } else { 0 };
+            q.pool[LIT_M] -= fat;
+            q.pool[LIT_S] += fat;
+            p = Patch::store(&q);
+        }
         if version < b'D' {
             // Its char wasn't told apart then: what a cell newly taken on has.
             let mut q = p.work();
@@ -172,7 +187,8 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     (rot.seeped, rot.wetted, rot.watered) = (r.i64()?, r.i64()?, r.i64()?);
     for _ in 0..r.len()? {
         let rain_um = r.i64()?;
-        let air = if r.bool()? { Some((Temperature(r.i64()?), r.i64()?)) } else { None };
+        let air = if r.bool()? { Some((Temperature(r.i64()?), r.i64()?, if version >= b'G' { r.i64()? } else { 0 })) } else { None };
+        if air.is_some_and(|a| !(0..=crate::MOST_SUN).contains(&a.2)) { return Err("fv-rot save: a day with more sunlight than the sun gives".into()) }
         rot.days.push_back(Ahead { rain_um, air });
     }
     rot.day_ms = r.i64()?;
@@ -236,12 +252,13 @@ impl Rot {
 const KIND: [Kind; KINDS] = [Kind::Litter, Kind::Wood, Kind::Soil, Kind::Flesh, Kind::Food];
 
 fn put_patch(w: &mut W, p: &Patch, version: u8) {
-    let Patch { kind, pool, n, nh4, no3, start, n_short, live_target, load, mould, last, flags, larvae, rots_char } = p;
+    let Patch { kind, pool, n, nh4, no3, start, n_short, live_target, load, mould, last, flags, larvae, rots_char, urea, alkali } = p;
     w.u8(*kind as u8);
     for v in pool.iter().chain(n).chain([nh4, no3, start, n_short, live_target]) { w.u32(*v) }
     for v in [load, mould] { w.0.extend_from_slice(&v.to_le_bytes()) }
     for v in [last, flags, larvae] { w.u8(*v) }
     if version >= b'D' { w.u32(*rots_char) }
+    if version >= b'F' { w.u32(*urea); w.u32(*alkali) }
 }
 
 /// The rates that were ours then become ours now, in a save from before they
@@ -267,6 +284,7 @@ fn get_patch(r: &mut R, version: u8) -> Result<Patch, String> {
     Ok(Patch {
         kind, pool, n, nh4: r.u32()?, no3: r.u32()?, start: r.u32()?, n_short: r.u32()?, live_target: r.u32()?,
         load: i16::from_le_bytes(r.take()?), mould: i16::from_le_bytes(r.take()?), last: r.u8()?, flags: r.u8()?, larvae: r.u8()?, rots_char: if version >= b'D' { r.u32()? } else { 0 },
+        urea: if version >= b'F' { r.u32()? } else { 0 }, alkali: if version >= b'F' { r.u32()? } else { 0 },
     })
 }
 

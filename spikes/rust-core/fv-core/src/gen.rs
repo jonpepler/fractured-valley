@@ -990,7 +990,7 @@ impl Generator {
         // Moist ground's pores hold air saturated at its temperature, as
         // `chem` would bring them to (else it evaporates forever and never
         // sleeps).
-        if ground && q.water.0 > 0 && !q.open_water() {
+        if ground && (q.water.0 > 0 || q.ice.0 > 0) && !q.open_water() {
             q.gas[Gas::Vapour as usize] = Mass(crate::tables::tables().saturated_at(t).saturating_mul(vol) / 1_000);
         }
         q.set_temperature(t, &self.subs);
@@ -1708,19 +1708,20 @@ pub struct RegionSummary {
     pub delta: Totals,
 }
 
-/// A cell's fields, in the order the diff encodes them.
-const FIELDS: usize = 20;
+/// A cell's fields, in the order the diff encodes them. Ice is last, so a
+/// diff's mask from before cells held it reads the same.
+const FIELDS: usize = 21;
 fn fields(c: &Cell) -> [i64; FIELDS] {
     [c.substance as i64, c.bonds as i64, c.marks() as i64, c.front as i64, c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0,
      c.gas[0].0, c.gas[1].0, c.gas[2].0, c.gas[3].0, c.gas[4].0, c.gas[5].0, c.gas[6].0,
-     c.energy.0, c.solid_energy.0, c.skin.0, c.nuclear.0, c.caught as i64]
+     c.energy.0, c.solid_energy.0, c.skin.0, c.nuclear.0, c.caught as i64, c.ice.0]
 }
 fn from_fields(f: &[i64; FIELDS]) -> Cell {
     let mut c = Cell {
         substance: f[0] as u8, bonds: f[1] as u8, front: f[3] as u16,
         solid: [Mass(f[4]), Mass(f[5]), Mass(f[6])], water: Mass(f[7]),
         gas: core::array::from_fn(|k| Mass(f[8 + k])),
-        energy: Energy(f[15]), solid_energy: Energy(f[16]), skin: Energy(f[17]), nuclear: Energy(f[18]), caught: f[19] as u16, flame: Energy(0), ..Cell::default()
+        energy: Energy(f[15]), solid_energy: Energy(f[16]), skin: Energy(f[17]), nuclear: Energy(f[18]), caught: f[19] as u16, ice: Mass(f[20]), flame: Energy(0), ..Cell::default()
     };
     c.set_marks(f[2] as u8);
     c
@@ -1728,7 +1729,9 @@ fn from_fields(f: &[i64; FIELDS]) -> Cell {
 
 /// The fields that are the cell's matter (the rest, its gas and heat, a
 /// quiet cell takes from the background: [`Generator::quiet`]).
-const MATTER: u32 = 0b1111 | 0b1111 << 4 | 1 << 18;
+const MATTER: u32 = 0b1111 | 0b1111 << 4 | 1 << 18 | 1 << ICE;
+/// Ice's field, the last.
+const ICE: usize = FIELDS - 1;
 /// How an edited cell is written: every field that differs from the
 /// generated cell; only its matter's difference (a quiet cell); a quiet
 /// cell's matter whole, as a new entry in the brick's palette, with its
@@ -1739,8 +1742,11 @@ const FORM_QUIET: u8 = 1;
 const FORM_NEW: u8 = 2;
 const FORM_PAL: u8 = 3;
 const FORM_PROTO: u8 = 4;
-/// The fields a palette entry holds: its matter less its bonds.
-const ENTRY: u32 = MATTER & !(1 << 1);
+/// The fields a palette entry holds: its matter less its bonds, and less
+/// its ice: a cell with ice is never a palette entry (it is written as its
+/// matter's difference), so an entry is as before cells held ice and old
+/// edit logs read unchanged.
+const ENTRY: u32 = MATTER & !(1 << 1) & !(1 << ICE);
 
 fn put_var(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 }
@@ -1753,9 +1759,14 @@ fn put_zig(out: &mut Vec<u8>, v: i64) { put_var(out, ((v << 1) ^ (v >> 63)) as u
 /// parse can run on and check once, with [`Rd::ok`] or [`Rd::done`]; and
 /// before anything is allocated from a count it read ([`Rd::count`]).
 #[derive(Clone)]
-pub(crate) struct Rd<'a> { pub(crate) b: &'a [u8], pub(crate) at: usize, err: Option<String> }
+pub(crate) struct Rd<'a> {
+    pub(crate) b: &'a [u8], pub(crate) at: usize, err: Option<String>,
+    /// The bytes' own tag says cells with ice may be in them (a
+    /// checkpoint's: `checkpoint::get_cell`).
+    pub(crate) ice: bool,
+}
 impl<'a> Rd<'a> {
-    pub(crate) fn new(b: &'a [u8]) -> Rd<'a> { Rd { b, at: 0, err: None } }
+    pub(crate) fn new(b: &'a [u8]) -> Rd<'a> { Rd { b, at: 0, err: None, ice: false } }
     /// Notes an error (the first is kept) and stops reading.
     pub(crate) fn fail(&mut self, why: impl Into<String>) { if self.err.is_none() { self.err = Some(why.into()) } self.at = self.b.len() }
     pub(crate) fn failed(&self) -> bool { self.err.is_some() }
@@ -1884,7 +1895,7 @@ fn pack(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell
     let entry = |c: &Cell| { let f = fields(c); core::array::from_fn::<i64, FIELDS, _>(|i| if ENTRY & 1 << i != 0 { f[i] } else { 0 }) };
     // A quiet cell's matter found in two or more cells of the brick goes in its palette.
     let mut seen: BTreeMap<[i64; FIELDS], u32> = BTreeMap::new();
-    for c in cells.values() { if proto(c).is_none() && c.caught == 0 && gen.quiet(c, z) == *c { *seen.entry(entry(c)).or_default() += 1 } }
+    for c in cells.values() { if proto(c).is_none() && c.caught == 0 && c.ice.0 == 0 && gen.quiet(c, z) == *c { *seen.entry(entry(c)).or_default() += 1 } }
     let mut palette: BTreeMap<[i64; FIELDS], u64> = BTreeMap::new();
     let mut prev = 0i64;
     for (&l, c) in cells {
@@ -1897,9 +1908,10 @@ fn pack(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell
             continue;
         }
         // (A cell whose front holds what it caught with isn't quiet: the
-        // palette and quiet forms keep only the matter's first fields.)
+        // palette and quiet forms keep only the matter's first fields. The
+        // palette holds no ice either.)
         let quiet = c.caught == 0 && gen.quiet(c, z) == *c;
-        if quiet && seen[&entry(c)] > 1 {
+        if quiet && c.ice.0 == 0 && seen[&entry(c)] > 1 {
             let n = palette.len() as u64;
             match palette.get(&entry(c)) {
                 Some(&i) => { out.push(FORM_PAL); put_var(&mut out, i) }
@@ -1943,6 +1955,7 @@ fn try_unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8], bounde
     let mut l = 0i64;
     let sane = |c: &Cell| {
         if (c.substance as usize) >= gen.subs.len() { return Err(format!("a packed brick's cell: {}", crate::world::unknown_substance(c.substance, gen.subs.len()))) }
+        if c.bonds > crate::world::ALL_BONDS { return Err("a packed brick's cell: bonded in a way there isn't".into()) }
         match crate::world::out_of_bounds(c, &gen.subs).filter(|_| bounded) { None => Ok(()), Some(why) => Err(format!("a packed brick's cell: {why}")) }
     };
     let n = r.var();
@@ -1991,8 +2004,9 @@ fn try_unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8], bounde
     Ok(b)
 }
 
-/// Steps over one packed brick (no generator needed): its cell count.
-fn skip_packed(r: &mut Rd) -> u64 {
+/// Steps over one packed brick (no generator needed): its cell count, and
+/// `ice` set if any of its cells holds ice.
+fn skip_packed(r: &mut Rd, ice: &mut bool) -> u64 {
     let n = r.var();
     let n = r.count(n, 2, "a packed brick's cells");
     for _ in 0..n {
@@ -2001,7 +2015,7 @@ fn skip_packed(r: &mut Rd) -> u64 {
         match form {
             FORM_NEW => { for _ in 0..ENTRY.count_ones() { r.var(); } r.byte(); }
             FORM_PAL => { r.var(); r.byte(); }
-            FORM_DIFF | FORM_QUIET => { let mask = r.var() as u32; for _ in 0..mask.count_ones() { r.var(); } }
+            FORM_DIFF | FORM_QUIET => { let mask = r.var() as u32; *ice |= mask & 1 << ICE != 0; for _ in 0..mask.count_ones() { r.var(); } }
             _ => { r.byte(); }
         }
         if r.failed() { return 0 }
@@ -2009,11 +2023,19 @@ fn skip_packed(r: &mut Rd) -> u64 {
     n as u64
 }
 
+/// A region's tag, and the tag of one with ice in a cell: the same, but a
+/// cell's mask may have [`ICE`]'s bit. A build from before cells held ice
+/// refuses it by its tag, and a region without ice is as it always was.
+const REGION: &[u8; 4] = b"FVR1";
+const REGION_ICE: &[u8; 4] = b"FVR2";
+
 /// A region's canonical bytes: its key, then each brick's key (as the
 /// step from the last, from the region's corner) and packed cells.
 fn region_bytes(rk: RKey, r: &Region) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(b"FVR1");
+    let mut ice = false;
+    for b in r.bricks.values() { skip_packed(&mut Rd::new(b), &mut ice); }
+    out.extend_from_slice(if ice { REGION_ICE } else { REGION });
     put_zig(&mut out, rk.1 as i64);
     put_zig(&mut out, rk.0 as i64);
     put_var(&mut out, r.bricks.len() as u64);
@@ -2033,7 +2055,9 @@ fn parse_region(bytes: &[u8]) -> (RKey, Region, u64) { try_parse_region(bytes).u
 /// [`parse_region`], or why the bytes aren't a region: never panics.
 fn try_parse_region(bytes: &[u8]) -> Result<(RKey, Region, u64), String> {
     let mut r = Rd::new(bytes);
-    r.tag(b"FVR1");
+    let icy = bytes.get(..4) == Some(REGION_ICE);
+    let mut ice = false;
+    r.tag(if icy { REGION_ICE } else { REGION });
     let x = r.zig() as i32;
     let y = r.zig() as i32;
     let mut reg = Region::default();
@@ -2047,7 +2071,7 @@ fn try_parse_region(bytes: &[u8]) -> Result<(RKey, Region, u64), String> {
         if r.failed() { break }
         if rkey(key) != (y, x) { return Err("a brick outside its region".into()) }
         let at = r.at;
-        let n = skip_packed(&mut r);
+        let n = skip_packed(&mut r, &mut ice);
         if r.failed() { break }
         if n == 0 { return Err("an empty brick in a region".into()) }
         cells += n;
@@ -2055,6 +2079,7 @@ fn try_parse_region(bytes: &[u8]) -> Result<(RKey, Region, u64), String> {
         reg.bricks.insert(Ord3::of(key), r.b[at..r.at].into());
     }
     r.done("a region")?;
+    if ice != icy { return Err(if ice { "ice in a region whose tag says it holds none" } else { "no ice in a region whose tag says it holds some" }.into()) }
     Ok(((y, x), reg, cells))
 }
 
@@ -2295,7 +2320,7 @@ impl Edits {
         let bytes = std::fs::read(&p).map_err(io_err(&p))?;
         let mismatch = |what: String| StoreError::Mismatch { path: p.clone(), what };
         if (bytes_hash(&bytes), bytes.len() as u64) != (e.hash, e.len) { return Err(mismatch("its bytes' hash".into())) }
-        if bytes.get(..4) != Some(b"FVR1") { return Err(mismatch("not a region file".into())) }
+        if ![REGION, REGION_ICE].iter().any(|t| bytes.get(..4) == Some(&t[..])) { return Err(mismatch("not a region file".into())) }
         let (k, r, cells) = parse_region(&bytes);
         if (k, cells, r.bricks.len() as u64) != (rk, e.cells, e.bricks) { return Err(mismatch("its key or counts".into())) }
         let _ = r.canon.set((e.hash, e.len));

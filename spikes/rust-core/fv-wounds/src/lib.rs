@@ -353,11 +353,12 @@ impl Wounds {
 
     /// Where the next wound goes: the end of the list, or, when it is full, the most healed wound
     /// whose course (if any) has run: a wound still waiting on its course gone bad is replaced
-    /// only if every wound is (then the most healed of them). Call before `add` to know the new
+    /// only if every wound is (then the most healed of them), and a break the body can't stand on only if all are that. Call before `add` to know the new
     /// wound's index.
     pub fn next_slot(&self) -> usize {
         if self.list.len() < MAX { return self.list.len(); }
-        (0..self.list.len()).max_by_key(|&k| { let w = &self.list[k]; (w.course == Course::None || w.life_s >= w.end_s, w.heal(), core::cmp::Reverse(k)) }).unwrap_or(0)
+        // (Nor one that keeps the body off its legs: a bruise doesn't heal it.)
+        (0..self.list.len()).max_by_key(|&k| { let w = &self.list[k]; (!w.bone.bears_weight() || w.usable(), w.course == Course::None || w.life_s >= w.end_s, w.heal(), core::cmp::Reverse(k)) }).unwrap_or(0)
     }
 
     /// A broken bone (the caller decides that it broke, and whether it broke the skin). `coin`
@@ -365,7 +366,7 @@ impl Wounds {
     /// ([`BreakFig::inside_ml`]), and whether a pelvis tears an artery ([`TORN`]);
     /// an open break loses as much again outside. Returns the wound.
     ///
-    /// Due before anything calls this (lead's review, 25 Dec; nothing breaks a bone yet):
+    /// Still due (lead's review, 25 Dec; fv-body's hard landings call this since 29 Dec, never with an open break):
     /// - an open break's outside bleeding can be bound (pressure and a dressing): `staunch`
     ///   should stop that half, and today stops nothing on a break;
     /// - small animals knit faster than people: a hare takes a man's days here.

@@ -8,67 +8,8 @@ use fv_core::substance::*;
 use fv_core::units::*;
 use std::sync::OnceLock;
 
-/// Fixed point for modifiers: 1.0 = 2¹⁶.
-pub const ONE: i64 = 1 << 16;
-/// A Julian year in ms.
-pub const YEAR_MS: i128 = 31_557_600_000;
-/// A day in ms.
-pub const DAY_MS: i64 = 86_400_000;
-
-/// A rate per year, Q16 (1.0 / yr = 65 536).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct PerYear(pub i64);
-pub const fn per_year_milli(k_milli: i64) -> PerYear { PerYear(k_milli * ONE / 1_000) }
-
-/// First-order decay of `pool` over `dt_ms` at `k` × `f` (f in Q16), with a
-/// remainder carried in `acc` so a small pool or a slow rate still decays
-/// on average at exactly its rate (no truncation stall). Never more than
-/// the pool.
-pub fn decay(pool: i64, k: PerYear, f: i64, dt_ms: i64, dither: u32) -> i64 {
-    decay_at(pool, Rate::of(k, dt_ms), f, dither)
-}
-
-/// A rate over one step: the share of a pool it takes at f = 1, in Q48
-/// (k·dt with k per year), worked out once per step so each cell's decay is
-/// multiplies and shifts only (no 128-bit division per cell).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Rate(pub i128);
-
-impl Rate {
-    pub fn of(k: PerYear, dt_ms: i64) -> Rate {
-        if k.0 <= 0 || dt_ms <= 0 { return Rate(0) }
-        // k in Q16 per year: share = k/2¹⁶ · dt/YEAR; × 2⁴⁸.
-        Rate(((k.0 as i128 * dt_ms as i128) << 32) / YEAR_MS)
-    }
-}
-
-/// [`decay`] with a precomputed [`Rate`]: `pool · rate · f`, rounded by the
-/// coin (`f` in Q16, so the product is Q64; the low 64 bits are the
-/// fraction). Never more than the pool. Products stay under 2⁹⁷.
-pub fn decay_at(pool: i64, r: Rate, f: i64, dither: u32) -> i64 {
-    if pool <= 0 || f <= 0 || r.0 <= 0 { return 0 }
-    let q64 = pool as i128 * r.0 * f as i128;
-    let whole = q64 >> 64;
-    let frac = ((q64 >> 32) & 0xFFFF_FFFF) as u32;
-    (whole + (frac > dither) as i128).min(pool as i128) as i64
-}
-
-/// `total / den` (both ≥ 0), rounded up with probability equal to the
-/// fraction left over, the coin being `dither` (a hash of where, when and
-/// which flow: [`dither`]). Unbiased, so a small pool or a slow rate still
-/// decays on average at exactly its rate, and it needs no stored remainder.
-pub fn round(total: i128, den: i128, dither: u32) -> i128 {
-    // The usual case (µg amounts, a denominator under 2³¹) in 64-bit
-    // hardware divides: the same result, several times faster.
-    if (0..1 << 62).contains(&total) && (1..1 << 31).contains(&den) {
-        let (t, d) = (total as u64, den as u64);
-        let frac = ((t % d) << 32) / d;
-        return (t / d + (frac > dither as u64) as u64) as i128;
-    }
-    let q = total / den;
-    let frac = (((total % den) << 32) / den) as u64;
-    q + (frac > dither as u64) as i128
-}
+// (The rates a body rots at, and the arithmetic they go by, are in a crate of their own, which the wildlife's carcasses use too.)
+pub use fv_rot_rates::{decay, decay_at, per_year_milli, round, soil_temperature_response, PerYear, Rate, DAY_MS, ONE, YEAR_MS};
 
 /// A deterministic coin for [`round`]: splitmix64 of the cell, the step
 /// and the flow.
@@ -88,14 +29,14 @@ pub fn step_share(k: PerYear, f: i64, dt_ms: i64) -> i64 {
 }
 
 struct Tables {
-    /// Decomposer temperature response by whole kelvin from 200 K, Q16.
-    t_soil: Vec<i64>,
     /// What microbes keep of what they eat, ‰, by its C:N in tenths, to 500 ([`kept_of`]).
     kept: Vec<i64>,
-    /// The same for humus and dead microbes ([`f_temp_humus`]).
+    /// The temperature response of humus and dead microbes by whole kelvin from 200 K, Q16 ([`f_temp_humus`]).
     t_humus: Vec<i64>,
     /// The same for protein in soil ([`f_temp_protein`]).
     t_protein: Vec<i64>,
+    /// The same for urea ([`f_temp_urea`]).
+    t_urea: Vec<i64>,
     /// Ammonia's volatility by whole kelvin from 200 K and pH in hundredths
     /// from 5.00 (`PH_N` steps of 0.05), Q16 (see [`f_nh3`]).
     nh3: Vec<i64>,
@@ -119,14 +60,14 @@ fn tables() -> &'static Tables {
                 nh3[k * PH_N + j] = (nh3_volatility(tk, ph) * ONE as f64).round() as i64;
             }
         }
-        let (mut t_soil, mut t_humus, mut t_protein) = (vec![0; TN], vec![0; TN], vec![0; TN]);
-        for (i, v) in t_soil.iter_mut().enumerate() {
+        let (mut t_humus, mut t_protein, mut t_urea) = (vec![0; TN], vec![0; TN], vec![0; TN]);
+        for i in 0..TN {
             let c = (T0 + i as i64) as f64 - 273.15;
-            *v = (soil_temperature_response(c) * ONE as f64).round() as i64;
             t_humus[i] = (humus_temperature_response(c) * ONE as f64).round() as i64;
+            t_urea[i] = (urea_temperature_response(c) * ONE as f64).round() as i64;
             t_protein[i] = (protein_temperature_response(c) * ONE as f64).round() as i64;
         }
-        Tables { t_soil, t_humus, t_protein, kept: (0..=5_000).map(|i| (carbon_kept(i as f64 / 10.0) * 1_000.0).round() as i64).collect(), nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
+        Tables { t_humus, t_protein, t_urea, kept: (0..=5_000).map(|i| (carbon_kept(i as f64 / 10.0) * 1_000.0).round() as i64).collect(), nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
     })
 }
 
@@ -139,23 +80,6 @@ pub fn humus_temperature_response(c: f64) -> f64 {
     if c < -5.0 { return 0.0 }
     let fade_out = if c <= 40.0 { 1.0 } else { ((55.0 - c) / 15.0).max(0.0) };
     47.91 / (libm::exp(106.06 / (c.min(35.0) + 18.27)) + 1.0) * fade_out
-}
-
-/// Decomposer activity against temperature, 1 at 25 °C: Lloyd & Taylor
-/// 1994 (Functional Ecology 8:315), exp(308.56·(1/56.02 − 1/(T − 227.13)))
-/// with T in kelvin, the standard fit to soil respiration; its apparent
-/// Q₁₀ rises in the cold (≈ 4.5 at 5–15 °C, ≈ 2.4 at 25–35 °C), as
-/// Kirschbaum 1995 found. None below −5 °C (frozen water), a plateau from
-/// 35 °C, falling to none at 55 °C (mesophiles die off; thermophilic
-/// compost phases are a labelled gap).
-pub fn soil_temperature_response(c: f64) -> f64 {
-    if c <= -5.0 { return 0.0 }
-    let lt = |c: f64| libm::exp(308.56 * (1.0 / 56.02 - 1.0 / (c + 273.15 - 227.13)));
-    let q = lt(c.min(35.0)) / lt(25.0);
-    // Fade in over the last degrees above freezing point of pore water.
-    let fade_in = ((c + 5.0) / 5.0).min(1.0);
-    let fade_out = if c <= 40.0 { 1.0 } else { ((55.0 - c) / 15.0).max(0.0) };
-    q * fade_in * fade_out
 }
 
 /// How fast protein in soil is broken down against temperature, 1 at 25 °C.
@@ -212,9 +136,51 @@ pub fn slower_at(cm: f64, s: f64) -> f64 {
     23.0 / (upto(23.0) - upto(0.0)) / (1.0 + libm::exp(s * (cm - 10.0)))
 }
 
+/// How fast soil and what is in it is stirred by worms, roots and frost, mm² a year,
+/// and how fast it is buried under what they bring up, mm a year: the medians of 99
+/// undisturbed profiles, by how the caesium of bomb tests and Chernobyl had gone down
+/// in 25 years: 0.64 cm² a year (0.02 to 4.44) and 0.1 cm (0 to 0.74) (Jagercikova et
+/// al. 2015, J. Soils Sediments 15:81, abstract read). They cover soils and plants of
+/// many kinds; none is given for grassland alone. That organic matter goes down as
+/// caesium does, held on clay, is [approx]; so is taking the two medians together.
+const STIRRED: i64 = 64;
+const BURIED: i64 = 1;
+
+/// Of what a cell of soil holds, and of what the one under it does, the shares that
+/// change places in a year: numerators over [`CARRIED_OF`]. Going down is stirring and
+/// half the burying; the other half counts from the cell below (so that a cell's size
+/// changes nothing: taken from above alone, burying would stir too).
+pub const CARRIED_DOWN: i64 = 2 * STIRRED + BURIED * CELL_MM;
+pub const CARRIED_UP: i64 = 2 * STIRRED - BURIED * CELL_MM;
+pub const CARRIED_OF: i64 = 2 * CELL_MM * CELL_MM;
+
 /// How fast humus rots and microbes die in soil under living plants against
 /// bare soil: RothC's 0.6 (`RMF_PC` in Rothamsted's `RothC_Py.py`, read), Q16.
 pub const UNDER_PLANTS: i64 = ONE * 6 / 10;
+
+/// How fast urine's urea breaks down in soil, at 20 °C: 0.23 an hour, half in 3.0 hours,
+/// as in New Zealand pasture in summer (Sherlock & Goh 1984, as Móring et al. 2016
+/// restate it, Biogeosciences 13:1837, read; it was 4.7 hours in autumn).
+pub const UREA_BREAKS: PerYear = PerYear((230 * 8_766 * ONE + 500) / 1_000);
+
+/// That against temperature, 1 at 20 °C: 0.25 × e^(0.0693 × °C), twice as fast for every
+/// 10 °C (Móring et al. 2016, read). None below −5 °C, as nothing else there.
+pub fn urea_temperature_response(c: f64) -> f64 { if c < -5.0 { 0.0 } else { 0.25 * libm::exp(0.0693 * c.min(40.0)) } }
+
+/// What alkali it takes to raise a litre of topsoil by one unit of pH, µg of nitrogen's
+/// worth (an equivalent for each atom, 14.007 g/mol): 0.021 mol (Móring et al. 2016, read;
+/// they set it so that their patch's pH came out as measured) \[approx\].
+pub const ALKALI_A_PH: i64 = 294_147;
+
+/// How fast ammonia leaves fresh urine's ground, a year, at 25 °C, pH 8.6 and moist: of the
+/// ammonium in the top 10 cm ([`URINE_DEEP`]) that urine's alkali goes with. Fitted to cattle's urine on pasture near Lincoln, New Zealand: 60 g of nitrogen
+/// a square metre in soil at 18 °C, of which 25.5 % was lost (Laubach et al.
+/// 2013, Biogeosciences 10:327, and the patch in Móring et al. 2016, both read).
+pub const URINE_AMMONIA: PerYear = per_year_milli(265_000);
+
+/// How deep urine's ammonia comes from, in cells: 10 cm, about what a urination wets, as one
+/// store (what the surface loses is made up from below as it dries) [approx].
+pub const URINE_DEEP: usize = (100 / CELL_MM) as usize;
 
 /// How readily ammonium in a moist surface escapes as ammonia, relative to
 /// the same ammonium at 25 °C and pH 8.6 (the soil under an actively
@@ -268,11 +234,7 @@ pub fn take(pool: i64, r: Rate, f: i64, dither: u32) -> i64 {
 }
 
 /// [`soil_temperature_response`] at temperature `t`, Q16.
-pub fn f_temp(t: Temperature) -> i64 {
-    let k = t.whole_kelvin() - T0;
-    if k < 0 { return 0 }
-    tables().t_soil[(k as usize).min(TN - 1)]
-}
+pub fn f_temp(t: Temperature) -> i64 { fv_rot_rates::f_temp(t.0) }
 
 /// [`humus_temperature_response`] at temperature `t`, Q16.
 pub fn f_temp_humus(t: Temperature) -> i64 {
@@ -286,6 +248,13 @@ pub fn f_temp_protein(t: Temperature) -> i64 {
     let k = t.whole_kelvin() - T0;
     if k < 0 { return 0 }
     tables().t_protein[(k as usize).min(TN - 1)]
+}
+
+/// [`urea_temperature_response`] at temperature `t`, Q16.
+pub fn f_temp_urea(t: Temperature) -> i64 {
+    let k = t.whole_kelvin() - T0;
+    if k < 0 { return 0 }
+    tables().t_urea[(k as usize).min(TN - 1)]
 }
 
 /// [`carbon_kept`], ‰, of matter holding `n` of nitrogen in `carbon` (the

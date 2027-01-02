@@ -3,8 +3,11 @@
 use fv_core::cell::Cell;
 use fv_core::chem::react_cell;
 use fv_core::substance::*;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
 use fv_core::tables::tables;
 use fv_core::units::*;
+use fv_core::world::World;
 
 /// A cell holding almost no air (a hundredth of its fresh air, as a pore or
 /// a nearly emptied cell) but plenty of drops, in air far below saturation:
@@ -64,4 +67,25 @@ fn mist_among_blades_settles_on_them_as_water() {
     let air = wet(Cell::air(t, &subs));
     let after = react_cell(air, &subs, tables(), t, 0, 0, 0);
     assert_eq!(after.gas[Gas::Droplets as usize], air.gas[Gas::Droplets as usize], "open air: nothing to settle on");
+}
+
+/// Drops settle on no surface above boiling: twigs that fall at 900 °C into misty air stay dry.
+/// (Each took in a microgram or so, liquid at 900 °C.)
+#[test]
+fn drops_do_not_settle_on_red_hot_twigs() {
+    let t = celsius(15);
+    for hot in [90, 110, 900] {
+        let mut w = World::new(8, 8, 8, 1, t);
+        let subs = w.subs.clone();
+        let mut twigs = Cell::solid_of(KINDLING, 1000, 0, celsius(hot), &subs);
+        twigs.gas = Cell::solid_of(KINDLING, 1000, 0, t, &subs).gas;
+        twigs.gas[Gas::Droplets as usize] = Mass(100_000);
+        twigs.energy = twigs.gas_capacity() * t + twigs.latent();
+        w.set(3, 3, 0, twigs);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        sim.step();
+        let c = sim.world.get(3, 3, 0);
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "at {hot} °C");
+        assert_eq!(c.water.0 > 0, hot < 100, "at {hot} °C they hold {} µg", c.water.0);
+    }
 }

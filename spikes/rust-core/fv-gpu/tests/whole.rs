@@ -511,3 +511,45 @@ fn a_sleeping_piece_is_the_same_with_the_whole_tick_in_one_submit() { compare(sl
 
 #[test]
 fn a_sleeping_piece_is_the_same_with_the_state_kept_on_the_gpu() { compare(sleeping_hot_plank, Run { ticks: 24, resident: true, sync_every: 5, ..RUN }); }
+
+/// Frost: grass at −5 °C on frozen soil under a clear night sky, in air
+/// holding what saturates it at 0 °C, with frozen puddles on it; the whole
+/// tick on the GPU, state kept there (radiation reads the ice's heat
+/// capacity and where its heat is).
+#[test]
+fn frost_on_a_clear_night_is_the_same_with_the_state_kept_on_the_gpu() {
+    let make = || {
+        let t = celsius(-5);
+        let mut w = World::new(16, 16, 8, 9, t);
+        let subs = w.subs.clone();
+        let sat0 = fv_core::tables::tables().saturated_at(celsius(0));
+        let air = |c: &mut Cell| {
+            let ml = c.gas_volume_ml(&subs);
+            if ml <= 0 || c.gas_mass().0 == 0 { return }
+            c.gas[Gas::Vapour as usize] = Mass(sat0 * ml / 1_000);
+            c.set_temperature(t, &subs);
+        };
+        let mut grass = Cell::solid_of(GRASS, 1000, 0, t, &subs);
+        air(&mut grass);
+        for y in 0..16 { for x in 0..16 {
+            for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) }
+            if (x + y) % 5 == 0 {
+                let mut p = Cell::puddle_um(300, t, &subs);
+                p.ice = p.water;
+                p.water = Mass(0);
+                air(&mut p);
+                w.set(x, y, 4, p);
+            } else { w.set(x, y, 4, grass) }
+        }}
+        for c in w.cells.iter_mut() { if c.substance == NONE && !c.has_solid() { air(c) } }
+        let mut outside = w.outside_air;
+        air(&mut outside);
+        w.outside_air = outside;
+        let mut sim = Sim::new(w, Sky { clear: true, ..Sky::NIGHT });
+        sim.flow.wind_mean = [0, 0];
+        sim
+    };
+    if let Some((sim, _)) = compare(make, Run { ticks: 24, resident: true, sync_every: 1, ..RUN }) {
+        assert!(sim.world.cells.iter().any(|c| c.substance == GRASS && c.ice.0 > 0), "frost formed on the grass");
+    }
+}

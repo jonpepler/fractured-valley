@@ -226,6 +226,8 @@ pub fn kept_of(c: &Cell) -> Cell {
     k.gas = Default::default();
     k.energy = Energy::ZERO;
     k.flame = Energy::ZERO;
+    // (Nobody fills a cell of the coarse level: `World::fill`.)
+    k.filled = 0;
     k
 }
 
@@ -462,6 +464,10 @@ pub struct World {
     /// burning ([`crate::chem::beside`]). Derived: the sim lists them at the
     /// start of a tick.
     pub fat_bricks: Vec<usize>,
+    /// The cells living bodies fill ([`Cell::filled`]), and maybe some that
+    /// no longer are. Derived: never saved or hashed; `None` until it is asked
+    /// for ([`World::filled`]), as in a world just loaded.
+    pub(crate) filled_at: Option<Vec<[usize; 3]>>,
 }
 
 /// Changes to the solids of coarse bricks ([`crate::levels`]), collected
@@ -622,11 +628,61 @@ impl GenSource {
 }
 
 /// Whether a cell holds an impossible amount: a negative mass or a
-/// negative energy store, or more water than its pores (or the cell) can
-/// hold. The one test for grid cells ([`World::first_impossible`]) and the
+/// negative energy store, or more water (liquid and frozen) than its pores
+/// (or the cell) can hold. The one test for grid cells ([`World::first_impossible`]) and the
 /// cells of falling and sleeping pieces (`Bodies::first_impossible`).
 pub fn impossible(c: &Cell, subs: &[Substance]) -> bool {
-    unsound(c) || c.water.0 > c.water_capacity(subs).0
+    unsound(c) || c.water.0 + c.ice.0 > c.water_capacity(subs).0
+}
+
+/// How far past 0 °C a store may be with water left unfrozen, or ice
+/// unmelted, mK. The reaction holds each store at 0 °C while the latent
+/// heat is paid ([`crate::chem::freeze_and_melt`]), and what comes after it
+/// in the tick moves it on: so past this, and past [`PHASE_COLD`] or
+/// [`PHASE_HOT`] µJ too, since one packet of light moves a drop of water by
+/// kelvins.
+pub const PHASE_MARGIN: i64 = 500;
+/// The heat a cell may be short of 0 °C by, µJ, with liquid water in it:
+/// four packets of heat radiation ([`crate::rad::QUANTUM`]) [U].
+pub const PHASE_COLD: i64 = 6_000_000;
+/// The heat beyond 0 °C a cell with ice in it may hold, µJ: what a face
+/// turned to a big fire (200 kW/m²) takes in a tick, 100 J on 10 cm [U].
+pub const PHASE_HOT: i64 = 200 * TICK.0 * crate::substance::FACE_MM2;
+
+/// The heat beyond 0 °C the surface layer of a cell with ice in it may hold
+/// beside something above boiling ([`World::by_heat`]), µJ: what a cell full of
+/// steam at 100 °C (0.598 g a litre, IAPWS-95) gives as it settles there in one
+/// tick, 1 350 J on 10 cm [U: that one cell's is the most]. Measured beside
+/// burning moss: 195 J on brick, six ticks running on soil.
+pub const PHASE_STEAM: i64 = 598 * crate::substance::CELL_VOLUME_ML * crate::substance::LATENT_HEAT_AT_BOILING.0;
+
+/// Whether a cell holds liquid water well below 0 °C, or ice well above it:
+/// a store (its surface layer or its core, all of a puddle) past 0 °C by more
+/// than [`PHASE_MARGIN`] and more heat than a tick brings, with more
+/// latent heat still to pay or give than that. The surface layer freezes and
+/// melts only its own share of the water a tick, so it is judged by that,
+/// and only where that share would have held it at 0 °C and most of the water is
+/// in the wrong phase: where most has frozen (or melted) already, the
+/// surface has used up its share and is given another by the core's each tick, and catches
+/// up in a few (soil put down at −33 °C).
+pub fn wrong_phase(c: &Cell, subs: &[Substance]) -> bool { wrong_phase_past(c, subs, PHASE_HOT) }
+
+/// [`wrong_phase`], its surface layer with ice let hold `hot` µJ beyond 0 °C.
+fn wrong_phase_past(c: &Cell, subs: &[Substance], hot: i64) -> bool {
+    if c.water.0 <= 0 && c.ice.0 <= 0 { return false }
+    let (cs, ct) = (c.skin_capacity(subs).0.max(0), c.solid_capacity(subs).0);
+    let melt = crate::chem::MELT.0;
+    for skin in [true, false] {
+        let cap = if skin { cs } else { ct - cs };
+        if cap <= 0 { continue }
+        let t = if skin { c.surface_temperature(subs) } else { c.solid_temperature(subs) }.0;
+        let (held, past, tick) = if t < melt { (c.water.0, melt - t, PHASE_COLD) } else { (c.ice.0, t - melt, if skin { hot } else { PHASE_HOT }) };
+        if held <= 0 || past <= PHASE_MARGIN || skin && held * 2 < c.water.0 + c.ice.0 { continue }
+        let share = if skin { mul_div(held, cs, ct) as i64 } else { held };
+        let (heat, latent) = (mul_div(cap, past, 1_000_000), wide_mul(share, crate::substance::LATENT_HEAT_FUSION.0));
+        if heat > tick as i128 && latent > if skin { heat } else { tick as i128 } { return true }
+    }
+    false
 }
 
 /// [`impossible`] but for more water than the cell has room for: what a
@@ -636,7 +692,7 @@ pub fn impossible(c: &Cell, subs: &[Substance]) -> bool {
 /// evaporation takes it down (iron with any moisture, stone above 3.8 ‰,
 /// until they dry), and a checkpoint taken meanwhile holds it as it is.
 pub fn unsound(c: &Cell) -> bool {
-    c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0
+    c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0 || c.ice.0 < 0
         || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0
         // Gas colder than absolute zero: less energy than its vapour's
         // latent heat (the gas's energy holds both).
@@ -653,7 +709,7 @@ pub fn stranded(c: &Cell) -> bool { c.energy.0 != 0 && c.gas.iter().all(|m| m.0 
 /// any one mass but its water, µg: 100 kg, some thirteen times a cell of
 /// iron. (Queued `Gas` commands are held to it too.)
 pub const MAX_CELL_MASS: i64 = 100_000_000_000;
-/// The most water a cell read from outside may hold, µg: 2^39 (550 kg).
+/// The most water, liquid and frozen, a cell read from outside may hold, µg: 2^39 (550 kg).
 /// A `Put` of a dense solid takes its moisture as a u16 per mille of the
 /// solid's mass, whatever its pores hold, and the water stays until it
 /// evaporates ([`unsound`]): iron, the heaviest solid (7.87 kg a cell), at
@@ -714,6 +770,10 @@ pub fn unknown_substance(id: u8, known: usize) -> String {
     format!("this save holds substance {id}, and only {known} are known: pass the other crates' substances to `import_with`")
 }
 
+/// Every bond a cell may have: it holds them in the low three bits of a byte, and a save says with
+/// the top one that ice follows (`checkpoint::ICE_FOLLOWS`).
+pub const ALL_BONDS: u8 = crate::cell::BOND_X | crate::cell::BOND_Y | crate::cell::BOND_Z;
+
 /// Why a cell read from outside is beyond what the simulation's checked
 /// arithmetic is sure to handle (a mass past [`MAX_CELL_MASS`] (its water
 /// [`MAX_CELL_WATER`]), an energy store past [`MAX_CELL_ENERGY`] (the
@@ -724,7 +784,8 @@ pub fn unknown_substance(id: u8, known: usize) -> String {
 /// to. Every cell a simulation makes is within it.
 pub fn out_of_bounds(c: &Cell, subs: &[Substance]) -> Option<String> {
     if c.substance as usize >= subs.len() { return Some(unknown_substance(c.substance, subs.len())) }
-    if c.solid.iter().chain(c.gas.iter()).any(|m| m.0 < 0 || m.0 > MAX_CELL_MASS) || !(0..=MAX_CELL_WATER).contains(&c.water.0) { return Some("a cell's mass out of bounds".into()) }
+    if c.bonds > ALL_BONDS { return Some("a cell bonded in a way there isn't".into()) }
+    if c.solid.iter().chain(c.gas.iter()).any(|m| m.0 < 0 || m.0 > MAX_CELL_MASS) || ![c.water.0, c.ice.0].iter().all(|m| (0..=MAX_CELL_WATER).contains(m)) || c.water.0 + c.ice.0 > MAX_CELL_WATER { return Some("a cell's mass out of bounds".into()) }
     // (What a front caught with goes with it: `chem` sets both and clears both.)
     if c.caught > 0 && c.front == 0 { return Some("a cell holding what its front caught with, with no front".into()) }
     if !(0..=MAX_CELL_ENERGY).contains(&c.energy.0) || [c.solid_energy, c.skin].iter().any(|e| !(0..=MAX_SOLID_ENERGY).contains(&e.0)) || !(0..=MAX_CELL_NUCLEAR).contains(&c.nuclear.0) { return Some("a cell's energy out of bounds".into()) }
@@ -756,9 +817,11 @@ pub fn out_of_bounds(c: &Cell, subs: &[Substance]) -> Option<String> {
     // litre, a 38 GJ store would be needed to overflow, and no store holding
     // water lasts long above its boiling point.
     let mut dry = *c;
-    dry.water = Mass(c.water.0.min(1));
+    // (Its ice melts to water first.)
+    dry.water = Mass((c.water.0 + c.ice.0).min(1));
+    dry.ice = Mass(0);
     let past = |e: i64, cap: i64, most: i64| cap > 0 && e as i128 * 1_000_000 > most as i128 * cap as i128;
-    let drying = |e: i64, now: i64, cap: i64| past(e, cap, i64::MAX) || c.water.0 > 0 && past(e, now, DRIES_HOTTER) && past(e, cap, MAX_STORE_T);
+    let drying = |e: i64, now: i64, cap: i64| past(e, cap, i64::MAX) || c.water.0 + c.ice.0 > 0 && past(e, now, DRIES_HOTTER) && past(e, cap, MAX_STORE_T);
     if drying(c.solid_energy.0, c.core_capacity(subs).0, dry.core_capacity(subs).0) || drying(c.skin.0, c.skin_capacity(subs).0, dry.skin_capacity(subs).0) { return Some("a cell's temperature out of bounds once its water is gone".into()) }
     None
 }
@@ -767,31 +830,52 @@ impl World {
     /// The first cell holding an impossible amount (a negative mass or a
     /// negative energy store, gas with less energy than its vapour's latent
     /// heat (below 0 K), or more water than its pores, or the cell, can
-    /// hold), if any. The books can balance with energy in the wrong
+    /// hold), or liquid water well below 0 °C or ice well above it
+    /// ([`wrong_phase`]), if any. The books can balance with energy in the wrong
     /// place; this catches the worst of that.
     pub fn first_impossible(&self) -> Option<(usize, usize, usize)> {
         let subs = &self.subs;
-        self.first_where(|c: &Cell| impossible(c, subs))
+        self.first_where_at(|c| impossible(c, subs) || wrong_phase(c, subs), |at, c| impossible(c, subs) || self.wrong_phase_at(at, c))
+    }
+
+    /// Whether `c`, lying at `at`, holds water or ice in the wrong phase
+    /// ([`wrong_phase`]), by what is round it: its surface layer may be warmer
+    /// for a tick beside something above boiling ([`PHASE_STEAM`]).
+    pub fn wrong_phase_at(&self, at: [usize; 3], c: &Cell) -> bool {
+        wrong_phase(c, &self.subs) && (wrong_phase_past(c, &self.subs, PHASE_STEAM) || !self.by_heat(at))
+    }
+
+    /// Whether anything in the cell at `at`, or in one it shares a face with,
+    /// is above boiling: its air, or its solid's surface.
+    pub fn by_heat(&self, at: [usize; 3]) -> bool {
+        let hot = |p: [i64; 3]| self.inside(p[0], p[1], p[2]) && {
+            let c = self.get(p[0] as usize, p[1] as usize, p[2] as usize);
+            c.gas_temperature() > crate::chem::BOIL || c.surface_temperature(&self.subs) > crate::chem::BOIL
+        };
+        let p = at.map(|v| v as i64);
+        hot(p) || (0..3).any(|a| [-1, 1].iter().any(|d| { let mut q = p; q[a] += d; hot(q) }))
     }
 
     /// The first cell, resident or kept, that is `bad`, if any.
-    pub fn first_where(&self, bad: impl Fn(&Cell) -> bool) -> Option<(usize, usize, usize)> {
-        let bad = &bad;
-        let Some(i) = self.cells.iter().position(bad) else {
-            for (k, kept) in &self.kept {
-                let mut found = None;
-                for l in 0..BRICK_CELLS { if found.is_none() && bad(kept.cell(l)) { found = Some(l) } }
-                if let Some(l) = found {
-                    let (lx, ly, lz) = World::local_xyz(l);
-                    return Some((k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz));
-                }
+    pub fn first_where(&self, bad: impl Fn(&Cell) -> bool) -> Option<(usize, usize, usize)> { self.first_where_at(bad, |_, _| true) }
+
+    /// The first that is `bad` and, asked only of those, `so` where it is.
+    fn first_where_at(&self, bad: impl Fn(&Cell) -> bool, so: impl Fn([usize; 3], &Cell) -> bool) -> Option<(usize, usize, usize)> {
+        let at = |o: (usize, usize, usize), l: usize| { let p = World::local_xyz(l); [o.0 + p.0, o.1 + p.1, o.2 + p.2] };
+        for (i, c) in self.cells.iter().enumerate() {
+            if !bad(c) { continue }
+            let p = at(self.brick_origin(i / BRICK_CELLS), i % BRICK_CELLS);
+            if so(p, c) { return Some((p[0], p[1], p[2])) }
+        }
+        for (k, kept) in &self.kept {
+            for l in 0..BRICK_CELLS {
+                let c = kept.cell(l);
+                if !bad(c) { continue }
+                let p = at((k[0] as usize * B, k[1] as usize * B, k[2] as usize * B), l);
+                if so(p, c) { return Some((p[0], p[1], p[2])) }
             }
-            return None;
-        };
-        let b = i / crate::world::BRICK_CELLS;
-        let (ox, oy, oz) = self.brick_origin(b);
-        let (lx, ly, lz) = World::local_xyz(i % crate::world::BRICK_CELLS);
-        Some((ox + lx, oy + ly, oz + lz))
+        }
+        None
     }
 
     /// An empty box of fresh air. Sizes are rounded up to whole bricks.
@@ -807,7 +891,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), lying: Default::default(), lying_touch: Default::default(), lying_key: Default::default(), radiate_as: Vec::new(), daylight_w_m2: 0, held_flames: Vec::new(),
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), lying: Default::default(), lying_touch: Default::default(), lying_key: Default::default(), radiate_as: Vec::new(), daylight_w_m2: 0, held_flames: Vec::new(), filled_at: None,
         }
     }
 
@@ -821,7 +905,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), lying: Default::default(), lying_touch: Default::default(), lying_key: Default::default(), radiate_as: Vec::new(), daylight_w_m2: 0, held_flames: Vec::new(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), lying: Default::default(), lying_touch: Default::default(), lying_key: Default::default(), radiate_as: Vec::new(), daylight_w_m2: 0, held_flames: Vec::new(), filled_at: None,
         }
     }
 
@@ -856,7 +940,7 @@ impl World {
         let air = g.gen.air_gas(crate::substance::CELL_VOLUME_ML);
         let vap = crate::substance::Gas::Vapour as usize;
         let mut m: i64 = air.iter().map(|m| m.0).sum();
-        if c.water.0 > 0 && !c.open_water() {
+        if (c.water.0 > 0 || c.ice.0 > 0) && !c.open_water() {
             m += crate::tables::tables().saturated_at(t).saturating_mul(crate::substance::CELL_VOLUME_ML) / 1_000 - air[vap].0;
         }
         (t, m)
@@ -1043,7 +1127,61 @@ impl World {
     pub fn set(&mut self, x: usize, y: usize, z: usize, c: Cell) {
         let Some(i) = self.try_idx(x, y, z) else { return self.set_away(x, y, z, c) };
         self.wrote(i / BRICK_CELLS);
-        self.cells[i] = c
+        // (How much of it a body fills is the place's, not the matter's: a
+        // cell moved here from another place brings none along, and what is
+        // written afresh has none till the bodies are next looked at.)
+        let filled = c.filled.min(self.cells[i].filled);
+        self.cells[i] = Cell { filled, ..c }
+    }
+
+    /// Says that a living body fills `sixteenths` of resident cell `at` (at
+    /// most [`crate::cell::FILLED_MOST`]; 0: nobody does). It moves no air:
+    /// whoever calls it does. The one way a cell comes to be filled.
+    pub fn fill(&mut self, at: [usize; 3], sixteenths: u8) {
+        let i = self.idx(at[0], at[1], at[2]);
+        // (As it was, if nobody has asked yet: they would find it.)
+        if self.filled_at.is_none() { self.filled(); }
+        let new = self.cells[i].filled == 0 && sixteenths > 0;
+        self.cells[i].filled = sixteenths.min(crate::cell::FILLED_MOST);
+        // (A brick held coarse isn't stepped: its scratch stays the same.)
+        if self.levelled { self.next[i].filled = self.cells[i].filled }
+        self.sleep.touch(i / BRICK_CELLS);
+        if new { if let Some(v) = self.filled_at.as_mut() { v.push(at) } }
+    }
+
+    /// The cells living bodies fill and how much of each, in order. The first
+    /// time in a world it looks at every resident cell, then only at those
+    /// it knows of.
+    pub fn filled(&mut self) -> Vec<([usize; 3], u8)> {
+        let mut known = self.filled_at.take().unwrap_or_else(|| {
+            (0..self.cells.len()).filter(|&i| self.cells[i].filled > 0).map(|i| {
+                let (o, l) = (self.brick_origin(i / BRICK_CELLS), World::local_xyz(i % BRICK_CELLS));
+                [o.0 + l.0, o.1 + l.1, o.2 + l.2]
+            }).collect()
+        });
+        // (In order but for those filled since the last time, at its end.)
+        known.sort();
+        known.dedup();
+        let mut out = Vec::with_capacity(known.len());
+        known.retain(|c| {
+            let n = self.try_idx(c[0], c[1], c[2]).map_or(0, |i| self.cells[i].filled);
+            if n > 0 { out.push((*c, n)) }
+            n > 0
+        });
+        self.filled_at = Some(known);
+        out
+    }
+
+    /// Which cells are filled is to be looked for afresh.
+    pub(crate) fn forget_filled(&mut self) { self.filled_at = None }
+
+    /// Whether it is known that no body fills any cell.
+    pub fn none_filled(&self) -> bool { self.filled_at.as_ref().is_some_and(|v| v.is_empty()) }
+
+    /// Resident brick `b` is going coarse: nobody fills a cell of it any more
+    /// (what the levels note of its room is without them).
+    pub(crate) fn unfill_brick(&mut self, b: usize) {
+        for c in self.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter_mut().chain(&mut self.next[b * BRICK_CELLS..(b + 1) * BRICK_CELLS]) { c.filled = 0 }
     }
     /// A cell of the resident brick in slot `b` is changing.
     #[inline]

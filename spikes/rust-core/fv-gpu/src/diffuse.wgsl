@@ -4,7 +4,7 @@ fn ldc(o: u32) -> I { return I(cells[o], cells[o + 1u]); }
 // ── layout ────────────────────────────────────────────────────────────────
 // A cell (stride 20 words): gas[7], energy, solid_energy, skin.
 // A side (stride 25): t, t_cond, t_skin, gas_ml, half, excess, flame_t,
-//   flame_heat, flame_fill, fuel_g, reached, water_g, then flags (1 permeable, 2 wet).
+//   flame_heat, flame_fill, fuel_g, reached, water_g, then flags (1 permeable, 2 wet, 4 shut).
 // A flux (stride 21): energy, carried, gas[7], flame, then flags (1 present, 2 film).
 const CS: u32 = 20u;
 const SS: u32 = 29u;
@@ -48,7 +48,7 @@ fn side(i: u32) -> Side {
     s.flame_fill = lds(o + 16u); s.fuel_g = lds(o + 18u); s.reached = lds(o + 20u); s.water_g = lds(o + 22u);
     s.cap_cond = lds(o + 24u); s.cap_skin = lds(o + 26u);
     let f = sides[o + 28u];
-    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 2u, 0u);
+    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 3u, 0u);
     return s;
 }
 fn gas(c: u32, k: u32) -> I { return ldc(c * CS + 2u * k); }
@@ -223,7 +223,7 @@ fn brick_main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     // A neighbour's flame leaning over this cell's fuel.
-    if (gt0(my.fuel_g) && lt(my.t, my.t_skin)) {
+    if (my.permeable && gt0(my.fuel_g) && lt(my.t, my.t_skin)) {
         var lean = 0;
         for (var axis = 0u; axis < 2u; axis++) {
             for (var d = 0u; d < 2u; d++) {

@@ -870,7 +870,7 @@ fn volume_optics(c: &Cell, subs: &[Substance], band: usize, kelvin: usize, s: &m
     let sub = &subs[c.substance as usize];
     if band == IONISING {
         // Mass attenuation: κ = μ·ρ. (per-mille cm²/g) × (mg per L) → per metre.
-        let mass = (c.solid_mass().0 + c.water.0 + c.gas_mass().0) / CELL_VOLUME_ML;
+        let mass = (c.solid_mass().0 + c.water.0 + c.ice.0 + c.gas_mass().0) / CELL_VOLUME_ML;
         let mu = if c.substance == NONE { 60 } else { sub.optics.ionising_cm2_per_g };
         return (mu * mass / 1_000 * ONE / 10_000, if c.has_solid() { Meets::Solid } else { Meets::Gas }, 0);
     }
@@ -1788,7 +1788,7 @@ fn steady_sources(w: &World, sky: &Sky, hz: &Horizon, c: &Cell, x: usize, y: usi
 /// The bricks of the full box a sparse world doesn't hold (clear air at its
 /// background) that touch its sides or top, by dense brick: their cells
 /// there are steady sources as a held clear cell would be. None in a full box.
-fn implicit_edge_bricks(w: &World) -> Vec<usize> {
+pub fn implicit_edge_bricks(w: &World) -> Vec<usize> {
     if w.index.full { return Vec::new() }
     let mut out = Vec::new();
     for bz in 0..w.bz { for by in 0..w.by { for bx in 0..w.bx {

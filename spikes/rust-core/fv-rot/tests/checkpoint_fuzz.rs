@@ -36,6 +36,10 @@ fn body() -> Sim {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
+    // (With someone's urine soaking in, half broken down.)
+    rot.add_urea(&mut sim, [7, 7, 0], 1_000_000);
+    rot.step(&mut sim, 3 * 3_600_000, fv_rot::book::Clock::Climate);
+    assert!(rot.whole_urea([7, 7, 0]) > 0 && rot.patches[&[7, 7, 0]].alkali > 0);
     for _ in 0..3 { sim.step(); rot.after_tick(&mut sim) }
     save::put(&mut sim, &rot);
     sim

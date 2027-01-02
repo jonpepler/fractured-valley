@@ -70,12 +70,12 @@ pub const FOOD: Guild = Guild {
 
 pub fn guild(kind: Kind) -> Guild { if kind == Kind::Food { FOOD } else { FLESH } }
 
-pub use fv_core::hide::{moisture, water_activity};
+pub use fv_core::hide::{moisture, moisture_beside, water_activity};
 
-/// The gamma factor for water, Q16.
-pub fn f_water(g: Guild, c: &Cell, subs: &[Substance]) -> i64 {
+/// The gamma factor for water, Q16, in a cell of which `fat` µg is fat mixed in.
+pub fn f_water(g: Guild, c: &Cell, fat: i64, subs: &[Substance]) -> i64 {
     if c.solid_mass().0 <= 0 { return 0 }
-    let aw = water_activity(moisture(c, subs));
+    let aw = water_activity(moisture_beside(c, fat, subs));
     ((aw - g.aw_min).max(0) * ONE / (1_000 - g.aw_min).max(1)).min(ONE)
 }
 

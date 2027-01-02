@@ -89,18 +89,64 @@ fn a_years_swing_fades_and_lags_with_depth_as_theory_says() {
     }
 }
 
-/// Labelled gap: no ice yet, so what holds water stops just above freezing,
-/// while dry stone and the air go as cold as the day.
+/// A hard month over wet soil, turf and a puddle freezes them, and a mild
+/// month thaws them again; dry stone goes as cold as the day. Every µg and µJ accounted for.
 #[test]
-fn wet_ground_stops_just_above_freezing_and_dry_stone_doesnt() {
+fn wet_ground_and_a_puddle_freeze_with_the_day_and_thaw_again() {
     let mut s = ground(8, 4, 12, 5);
-    for z in 6..10 { let c = Cell::solid_of(STONE, 1000, 0, celsius(5), &s.world.subs); s.world.set(1, 1, z, c) }
+    let subs = s.world.subs.clone();
+    for z in 6..10 { s.world.set(1, 1, z, Cell::solid_of(STONE, 1000, 0, celsius(5), &subs)) }
+    s.world.set(5, 5, 4, Cell::puddle(30, celsius(5), &subs));
     let mut s = Sim::new(s.world.clone(), Sky::NIGHT);
+    let wet = |s: &Sim| s.world.cells.iter().map(|c| c.water.0 + c.ice.0).sum::<i64>();
+    let w0 = wet(&s);
     for _ in 0..30 { s.relax_to_weather(celsius(-12), humid(celsius(-12), 900), DAY); }
     exact(&s, "a hard month");
-    for c in s.world.cells.iter().filter(|c| c.water.0 > 0) { assert!(c.solid_temperature(&s.world.subs).0 >= WET_MIN.0 - 5) }
-    assert!((s.world.get(1, 1, 8).solid_temperature(&s.world.subs).0 - celsius(-12).0).abs() < 100);
+    for at in [(5, 5, 4), (3, 3, 4), (3, 3, 3)] {
+        let c = s.world.get(at.0, at.1, at.2);
+        assert!(c.water.0 == 0 && c.ice.0 > 0, "{at:?} frozen: {:?} water, {:?} ice", c.water, c.ice);
+    }
+    assert!(s.world.get(5, 5, 4).solid_temperature(&subs) < celsius(-8), "the puddle's ice cools on");
+    for at in [(1, 1, 8)] { assert!((s.world.get(at.0, at.1, at.2).solid_temperature(&subs).0 - celsius(-12).0).abs() < 100, "{at:?} at the day's temperature") }
     assert!((s.world.get(3, 3, 8).gas_temperature().0 - celsius(-12).0).abs() <= 1);
+    let frozen = wet(&s);
+    for _ in 0..30 { s.relax_to_weather(celsius(8), humid(celsius(8), 900), DAY); }
+    exact(&s, "a thaw");
+    assert!(s.world.cells.iter().all(|c| c.ice.0 == 0), "all thawed");
+    assert!(s.world.get(5, 5, 4).open_water() && s.world.get(5, 5, 4).water.0 > 0, "the puddle is water again");
+    assert!(frozen <= w0 && wet(&s) > 0);
+}
+
+/// Frost goes down into wet ground as fast as the heat of freezing lets it:
+/// under a film of air of conductance h, soil at 0 °C freezes to a depth X
+/// when L·X²/2k + L·X/h = ΔT·t (Stefan's solution, with the film; L counts
+/// what the frozen soil cools by, half of ΔT). Thirty days at −10 °C.
+#[test]
+fn frost_goes_down_as_the_latent_heat_lets_it() {
+    let deep = 2 * (1_000 / CELL_MM) as usize;
+    let mut w = World::new(8, 8, deep + 4, 1, celsius(0));
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 200, celsius(0), &subs);
+    for x in 0..8 { for y in 0..8 { for z in 0..deep { w.set(x, y, z, soil) } } }
+    let mut s = Sim::new(w, Sky::NIGHT);
+    let per_l = 1e6 / CELL_VOLUME_ML as f64; // cells in a m³
+    let (water, k) = (soil.water.0 as f64 * 1e-9 * per_l, subs[SOIL as usize].conductivity as f64 / 1_000.0);
+    let frozen = Cell { ice: soil.water, water: Mass(0), ..soil };
+    let l = water * 334_000.0 + frozen.solid_capacity(&subs).0 as f64 * 1e-9 * per_l * 5.0;
+    let h = 10.0;
+    for day in 1..=30 {
+        s.relax_to_weather(celsius(-10), humid(celsius(-10), 900), DAY);
+        if day % 10 > 0 { continue }
+        exact(&s, "frost");
+        let t = day as f64 * 86_400.0;
+        let want = k * ((1.0 / (h * h) + 2.0 * 10.0 * t / (l * k)).sqrt() - 1.0 / h);
+        let got = (0..deep).map(|z| { let c = s.world.get(4, 4, z); c.ice.0 as f64 / (c.ice.0 + c.water.0) as f64 }).sum::<f64>() * CELL_MM as f64 / 1_000.0;
+        eprintln!("day {day}: frozen {got:.3} m deep, {want:.3} by Stefan");
+        assert!((got / want - 1.0).abs() < 0.10, "day {day}: {got} m against {want}");
+        // The front holds at 0 °C, part frozen; under it, nothing is.
+        let part = (0..deep).filter(|&z| { let c = s.world.get(4, 4, z); c.ice.0.min(c.water.0) * 100 > soil.water.0 }).count();
+        assert!(part as i64 * CELL_MM <= 200, "a part-frozen layer at most 20 cm thick, not {part} cells");
+    }
 }
 
 /// A fire is not the weather's to put out.
@@ -130,15 +176,13 @@ fn a_save_keeps_the_days_air() {
     for k in 0..20 { s.step(); t.step(); assert_eq!(s.hash(), t.hash(), "tick {k}") }
 }
 
-/// The labelled gap above: with ice, moist ground would freeze in a hard
-/// month. (When it does: `WET_MIN` goes, and what stands in for ice in
-/// fv-rot's `book::rewarm`, `book::soak` and `dry::water_lost`.)
+/// Moist ground freezes in a hard month.
 #[test]
-#[should_panic(expected = "moist ground freezes in a hard month")] // known-gaps/
 fn moist_ground_freezes() {
     let mut s = ground(8, 4, 12, 5);
     for _ in 0..30 { s.relax_to_weather(celsius(-12), humid(celsius(-12), 900), DAY); }
     assert!(s.world.get(3, 3, 3).solid_temperature(&s.world.subs) < celsius(0), "moist ground freezes in a hard month");
+    exact(&s, "a hard month");
 }
 
 /// A generated valley isn't brought to the weather yet: nothing in it

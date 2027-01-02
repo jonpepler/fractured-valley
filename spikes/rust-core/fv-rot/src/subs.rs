@@ -35,10 +35,10 @@ const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
 /// A pig's skin is about 2 mm, but at 2 the dry one goes on losing (0.7
 /// points in 12 days), and at 3 bodies kept from insects no longer turn to
 /// leather.
-const FLESH_HIDE: Hide = Hide { whole_skin: 300, through_20: 14_400, crust_um: 1_000, fresh: 2_300, wettable: 1_000, char_part: 60 };
+const FLESH_HIDE: Hide = Hide { whole_skin: 300, through_20: 14_400, crust_um: 1_000, fresh: 2_300, wettable: 1_000, char_part: 60, soft_part: 785 };
 /// Fat itself takes up no water: adipose tissue's is in its cells and
 /// fibres, ~1/20 of its dry mass, which are as wet as flesh.
-const FAT_HIDE: Hide = Hide { wettable: 50, char_part: 10, ..FLESH_HIDE };
+const FAT_HIDE: Hide = Hide { wettable: 50, char_part: 10, soft_part: 0, ..FLESH_HIDE };
 
 /// A carcass, by dry mass. A mammal's body is ~60–65 % water, ~16–18 %
 /// protein, ~12–20 % fat, ~5–6 % mineral (decomposition note §4), with its

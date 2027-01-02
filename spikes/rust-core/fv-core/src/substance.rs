@@ -49,6 +49,31 @@ pub const GAS_CHEMICAL: [SpecificEnergy; GASES] = [
 
 /// Liquid water, bound in a solid or as drops.
 pub const WATER_SPECIFIC_HEAT: SpecificHeat = j_per_kg_k(4186);
+/// Ice's specific heat, 2 100 J/(kg·K) (Essery 2015, Geosci. Model Dev. 8,
+/// 3867, table 1).
+pub const ICE_SPECIFIC_HEAT: SpecificHeat = j_per_kg_k(2100);
+/// Water's latent heat of fusion at 0 °C, 334 kJ/kg (Essery 2015, table 1).
+pub const LATENT_HEAT_FUSION: SpecificEnergy = kj_per_kg(334);
+/// Water and ice hold heat as c·T from absolute zero, as every store here
+/// does: water c_w·T, ice c_ice·T. Melting at 0 °C must take L_f, so ice
+/// also holds this much more energy per mass, booked as chemical energy
+/// (`Cell::chemical`): (c_w − c_ice)·273.15 K − L_f = 235.7909 kJ/kg, here in
+/// millionths of a µJ a µg (mJ/kg), so that L_f is 334 kJ/kg exactly and not
+/// to the nearest kJ/kg. Freezing a gram moves it from the stores' heat into
+/// the books' chemical energy and leaves L_f behind as heat; melting takes
+/// it back.
+pub const ICE_CHEMICAL_MJ_PER_KG: i64 = (WATER_SPECIFIC_HEAT.0 - ICE_SPECIFIC_HEAT.0) * 273_150 - LATENT_HEAT_FUSION.0 * 1_000_000;
+/// The whole µJ a µg of it, for a bound: `ice_chemical(m + n)` is at least
+/// `ice_chemical(m)` and this times `n`.
+pub const ICE_CHEMICAL_FLOOR: i64 = ICE_CHEMICAL_MJ_PER_KG / 1_000_000;
+/// The chemical energy `ice` holds, rounded down to the µJ. Not additive
+/// (two halves may round to a µJ less than the whole), so whatever changes
+/// a cell's ice books the difference between the cell's before and after,
+/// never this of the change.
+#[inline]
+pub const fn ice_chemical(ice: Mass) -> Energy {
+    Energy(ice.0 * ICE_CHEMICAL_FLOOR + ice.0 * (ICE_CHEMICAL_MJ_PER_KG % 1_000_000) / 1_000_000)
+}
 /// Liquid water that fills a cell (1 g/mL × the cell's volume).
 pub const WATER_PER_CELL: Mass = grams(CELL_VOLUME_ML);
 /// The vapour's energy beyond its sensible heat, referenced to 0 K as
@@ -208,10 +233,13 @@ pub struct Hide {
     /// The char-forming (bone) part of a fresh full cell, ‰ of its dry
     /// matter: what neither rots nor dries, so it tells how full a cell was.
     pub char_part: i64,
+    /// The soft part of fresh lean tissue, ‰ of its dry matter: what a cell holds beyond
+    /// that for its bone is fat mixed in ([`crate::hide::fat_in`]). 0: none is told apart.
+    pub soft_part: i64,
 }
 impl Hide {
     /// Not a body's tissue.
-    pub const NONE: Hide = Hide { whole_skin: 0, through_20: 0, crust_um: 0, fresh: 0, wettable: 0, char_part: 0 };
+    pub const NONE: Hide = Hide { whole_skin: 0, through_20: 0, crust_um: 0, fresh: 0, wettable: 0, char_part: 0, soft_part: 0 };
     pub fn present(&self) -> bool { self.crust_um > 0 }
 }
 

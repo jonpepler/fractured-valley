@@ -21,10 +21,9 @@
 //! places the energy left over, so the books close by construction.
 
 use fv_core::cell::*;
-use fv_core::chem::{CO2_SHARE, O2_PER_FUEL};
+use fv_core::chem::{freeze_and_melt, CO2_SHARE, MELT, O2_PER_FUEL};
 use fv_core::ledger::Totals;
 use fv_core::ledger::Books;
-use fv_core::weather::WET_MIN;
 use fv_core::world::World;
 pub use fv_core::hide::{dry_into, keep_surface, shift_solid_heat};
 use fv_core::substance::*;
@@ -204,7 +203,9 @@ pub fn sensible(c: &Cell, subs: &[Substance], dm: i64, sh: i64) -> i64 {
 /// coefficient of 5 W m⁻² K⁻¹ (still air near the ground), so a wet
 /// carcass runs a degree or two cooler than the air whatever the step
 /// length. Booked to the climate.
-pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], skin: i64, dt: i64, t0: Temperature, latent: i128) {
+///
+/// `sun`: µJ of sunlight that warms it over the step ([`sun_on`]).
+pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], skin: i64, dt: i64, t0: Temperature, latent: i128, sun: i128) {
     if !writable(w, at) { return }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
@@ -213,9 +214,7 @@ pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], skin: i64, dt: i
     // h·A = 5 W/K/m² × FACE_MM2 mm² per face = 5·FACE_MM2 nJ/(ms·K).
     let ha = 5 * FACE_MM2 as i128 * skin as i128 / 1_000;
     // T_eq (mK) = T_air − (latent/dt) / hA: latent µJ = 1e3 nJ.
-    let mut t_eq = w.ambient.0 as i128 - latent * 1_000 * 1_000 / (dt as i128 * ha);
-    // No ice yet: what holds water stops just above freezing.
-    if before.water.0 > 0 { t_eq = t_eq.max((WET_MIN.0 as i128).min(t0.0 as i128)) }
+    let t_eq = w.ambient.0 as i128 - (latent - sun) * 1_000 * 1_000 / (dt as i128 * ha);
     let x_q32 = ((dt as i128 * ha) << 32) / cap;
     let share = crate::kin::one_minus_exp_q32(x_q32) as i128;
     // The cell's energy should change by C·(T_eq − t0)·share over the step;
@@ -227,12 +226,36 @@ pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], skin: i64, dt: i
     if (c.skin.0 + c.solid_energy.0) as i128 + q <= 0 { return }
     shift_solid_heat(&mut c, q);
     keep_surface(&before, &mut c, subs);
+    // On a frosty day its water freezes, holding it at 0 °C meanwhile.
+    freeze_and_melt(&mut c, subs);
     if fv_core::world::impossible(&c, subs) { return }
     books.climate_thermal -= q;
     w.set(at[0], at[1], at[2], c);
 }
 
-/// Rain (`dm` µg of water, at the air's temperature) soaking into the solid
+/// Of the sunlight on a whole coat of fur or feathers, ‰ that warms what is under it:
+/// 14 to 22 % for two ground squirrels, one pale and one dark, by how much less heat they
+/// had to make in it (Walsberg & Wolf 1995, J. Exp. Biol. 198:1499, read). The rest goes off from the hair.
+const THROUGH_COAT: i64 = 180;
+
+/// Sunlight (µJ) that warms a carcass cell over `dt` ms of the slow clock, when `w_m2` falls
+/// on open ground (a day's mean, sky's light and all): on its top, as much of it as is skin
+/// (`own` ‰, `fv_core::hide::own_skin`). While its skin is whole, what gets through its coat
+/// ([`THROUGH_COAT`]); once that has slipped and the hair with it, what its colour doesn't send
+/// back, half of which it gives off again as heat radiation (some 5 W m⁻² K⁻¹, as much as to the air, as
+/// `fv_core::weather` has a surface's). None if anything
+/// but air stands over it. Its sides and slopes are left out.
+pub fn sun_on(w: &World, at: [usize; 3], own: i64, w_m2: i64, dt: i64) -> i128 {
+    if w_m2 <= 0 || !(at[2] + 1..w.nz).all(|z| w.get(at[0], at[1], z).substance == NONE) { return 0 }
+    let c = w.get(at[0], at[1], at[2]);
+    // Half of sunlight is infrared.
+    let a = w.subs[c.substance as usize].optics.albedo.map(|f| ((f.0 as i128 * 1_000) >> 32) as i64);
+    let kept = if c.slipped { (1_000 - (a[0] + (a[1] + a[2] + a[3]) / 3) / 2) / 2 } else { THROUGH_COAT };
+    // W/m² × mm² is µW, and × ms nJ.
+    w_m2 as i128 * FACE_MM2 as i128 * own as i128 * kept as i128 * dt as i128 / 1_000_000_000
+}
+
+/// Rain (`dm` µg of water, at the air's temperature, or 0 °C in frost) soaking into the solid
 /// at `at` on the slow clock, taken from the climate. Returns what went in:
 /// all of it, or none.
 fn soak(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
@@ -240,10 +263,11 @@ fn soak(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let mut c = before;
-    let heat = (Mass(dm) * WATER_SPECIFIC_HEAT * w.ambient.max(WET_MIN)).0 as i128;
+    let heat = (Mass(dm) * WATER_SPECIFIC_HEAT * w.ambient.max(MELT)).0 as i128;
     c.water.0 += dm;
     shift_solid_heat(&mut c, heat);
     keep_surface(&before, &mut c, subs);
+    freeze_and_melt(&mut c, subs);
     if fv_core::world::impossible(&c, subs) { return 0 }
     books.climate_gas[Gas::Vapour as usize] -= dm as i128;
     books.climate_thermal -= heat;
@@ -269,7 +293,7 @@ pub fn rain_on(w: &mut World, books: &mut Books, top: [usize; 3], dm: i64) -> (i
     loop {
         let c = *w.get(at[0], at[1], at[2]);
         if !crate::subs::is_tissue(&w.subs, c.substance) { break }
-        let room = tissue_holds(&c, &w.subs).min(c.water_capacity(&w.subs).0) - c.water.0;
+        let room = tissue_holds(&c, &w.subs).min(c.water_capacity(&w.subs).0) - c.water.0 - c.ice.0;
         left -= soak(w, books, at, left.min(room));
         if left <= 0 || at[2] == 0 { return (dm - left, 0) }
         at[2] -= 1;
@@ -280,7 +304,7 @@ pub fn rain_on(w: &mut World, books: &mut Books, top: [usize; 3], dm: i64) -> (i
         let q = [g[0], g[1], g[2] - deep];
         let c = *w.get(q[0], q[1], q[2]);
         if c.substance != SOIL || left <= 0 { break }
-        left -= soak(w, books, q, left.min(c.water_capacity(&w.subs).0 * SEEP_TO / 1000 - c.water.0));
+        left -= soak(w, books, q, left.min(c.water_capacity(&w.subs).0 * SEEP_TO / 1000 - c.water.0 - c.ice.0));
     }
     (took, dm - left - took)
 }
@@ -332,32 +356,42 @@ pub fn volatilise(w: &mut World, books: &mut Books, at: [usize; 3], dn: i64, clo
 const UREA_WATER: i128 = 3_000;
 const UREA_CO2: i128 = 7_328;
 
+/// The most urea (µg) the water in a cell can break down ([`break_urea`]).
+pub fn urea_wetted(c: &Cell) -> i64 { (c.water.0.max(0) as i128 * 10_000 / UREA_WATER) as i64 }
+
 /// `urea` µg of urea, lying in a cell as `solid[MINERAL]`, breaks down: its
-/// carbon dioxide goes to the air at large with its sensible heat, and what
+/// carbon dioxide goes into the soil's own air on the fast clock, to seep out from there,
+/// and to the air at large on the slow one, with its sensible heat; what
 /// is left of it stays mineral, at the cell's temperature. Urea lies there as
 /// mineral matter, which holds no chemical energy in the engine, so the
 /// reaction's own heat isn't counted and none is missing from the books.
 /// Returns whether it was booked: not if the cell has too little water.
-///
-/// On the fast clock too it goes to the air at large, not the cell's: a whole
-/// bladder's in one cell at once would be some 2 g in a fifth of a litre of
-/// pores, about 6 atmospheres, where really it seeps out over hours.
-pub fn break_urea(w: &mut World, books: &mut Books, at: [usize; 3], urea: i64) -> bool {
+pub fn break_urea(w: &mut World, books: &mut Books, at: [usize; 3], urea: i64, clock: Clock) -> bool {
     if urea <= 0 || !writable(w, at) { return false }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let of = |share: i128| (urea as i128 * share / 10_000) as i64;
     let (water, co2) = (of(UREA_WATER), of(UREA_CO2));
     if urea > before.solid[MINERAL].0 || water > before.water.0 { return false }
-    let sens = sensible(&before, subs, co2 - water, subs[before.substance as usize].specific_heat.0) + sensible(&before, subs, water, WATER_SPECIFIC_HEAT.0);
+    // The gas takes the heat it holds at the soil's warmth; on the slow clock, all that
+    // the matter and the water held, so that the cell keeps its temperature.
+    let sens = if clock == Clock::Local { sensible(&before, subs, co2, GAS_SPECIFIC_HEAT[Gas::CarbonDioxide as usize].0) } else {
+        sensible(&before, subs, co2 - water, subs[before.substance as usize].specific_heat.0) + sensible(&before, subs, water, WATER_SPECIFIC_HEAT.0)
+    };
     let mut c = before;
     c.solid[MINERAL].0 -= co2 - water;
     c.water.0 -= water;
     shift_solid_heat(&mut c, -(sens as i128));
+    if clock == Clock::Local {
+        c.gas[Gas::CarbonDioxide as usize].0 += co2;
+        c.energy.0 += sens;
+    }
     keep_surface(&before, &mut c, subs);
     if fv_core::world::impossible(&c, subs) { return false }
-    books.climate_gas[Gas::CarbonDioxide as usize] += co2 as i128;
-    books.climate_thermal += sens as i128;
+    if clock == Clock::Climate {
+        books.climate_gas[Gas::CarbonDioxide as usize] += co2 as i128;
+        books.climate_thermal += sens as i128;
+    }
     w.set(at[0], at[1], at[2], c);
     true
 }
@@ -483,7 +517,7 @@ pub fn convert(w: &mut World, books: &mut Books, at: [usize; 3], to: u8, clock: 
     c.substance = to;
     // The new substance may hold less water in its pores: what it can't hold
     // stays as it would anywhere else, refused here (the caller tries later).
-    if c.water.0 > c.water_capacity(subs).0 { return false }
+    if c.water.0 + c.ice.0 > c.water_capacity(subs).0 { return false }
     set_temps(&mut c, subs, t);
     // The slow clock leaves a cell's air alone.
     if clock == Clock::Climate { c.energy = before.energy }
@@ -583,7 +617,7 @@ pub fn ground_under(w: &World, at: [usize; 3]) -> [usize; 3] {
 /// fresh (2.6 g a gram; 2.3 over the whole body), bone and char 0.3 g a gram.
 /// Fat, too, as much as when fresh (`subs::fat`): 150 g to its 980 g of fat a kg.
 pub fn tissue_holds(c: &Cell, subs: &[Substance]) -> i64 {
-    let v = c.solid[VOLATILE].0;
+    let v = c.solid[VOLATILE].0 - fv_core::hide::fat_in(c, subs);
     let soft = if crate::subs::is_fat(subs, c.substance) { v * crate::subs::FAT_WATER / 980 } else { v / 10 * 26 };
     soft + (c.solid[CHAR].0 + c.solid[MINERAL].0) / 10 * 3
 }
@@ -640,6 +674,32 @@ pub fn seep(w: &mut World, at: [usize; 3]) -> i64 {
     out
 }
 
+/// Water a body in wet ground takes up from it over `dt` ms (`fv_core::hide::soaked_up`),
+/// each cell's share of heat with it. Returns how much.
+pub fn soak_up(w: &mut World, at: [usize; 3], dt: i64) -> i64 {
+    if !writable(w, at) { return 0 }
+    let mut took = 0;
+    let holds = tissue_holds(w.get(at[0], at[1], at[2]), &w.subs);
+    for (from, dm) in fv_core::hide::soaked_up(w, at, dt, holds) {
+        if !writable(w, from) { continue }
+        let subs = &w.subs;
+        let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(at[0], at[1], at[2]));
+        let (mut a, mut b) = (a0, b0);
+        let heat = sensible(&a0, subs, dm, WATER_SPECIFIC_HEAT.0) as i128;
+        a.water.0 -= dm;
+        b.water.0 += dm;
+        shift_solid_heat(&mut a, -heat);
+        shift_solid_heat(&mut b, heat);
+        keep_surface(&a0, &mut a, subs);
+        keep_surface(&b0, &mut b, subs);
+        if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { continue }
+        w.set(from[0], from[1], from[2], a);
+        w.set(at[0], at[1], at[2], b);
+        took += dm;
+    }
+    took
+}
+
 /// Runs up to `want` µg of water out of the remains at `at` into the soil at
 /// `top` and down to three under it. Returns how much there was room for.
 fn run_into(w: &mut World, at: [usize; 3], top: [usize; 3], want: i64) -> i64 {
@@ -650,7 +710,7 @@ fn run_into(w: &mut World, at: [usize; 3], top: [usize; 3], want: i64) -> i64 {
         let (mut a, mut b) = (*w.get(at[0], at[1], at[2]), *w.get(g[0], g[1], g[2]));
         if b.substance != SOIL || !writable(w, g) { break }
         let subs = &w.subs;
-        let dm = (want - out).min((b.water_capacity(subs).0 * SEEP_TO / 1000 - b.water.0).max(0));
+        let dm = (want - out).min((b.water_capacity(subs).0 * SEEP_TO / 1000 - b.water.0 - b.ice.0).max(0));
         if dm <= 0 { continue }
         let (a0, b0) = (a, b);
         let cap0 = a.solid_capacity(subs).0 as i128;
@@ -662,6 +722,7 @@ fn run_into(w: &mut World, at: [usize; 3], top: [usize; 3], want: i64) -> i64 {
         shift_solid_heat(&mut b, heat);
         keep_surface(&a0, &mut a, subs);
         keep_surface(&b0, &mut b, subs);
+        freeze_and_melt(&mut b, subs);
         if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { break }
         w.set(at[0], at[1], at[2], a);
         w.set(g[0], g[1], g[2], b);
@@ -694,6 +755,32 @@ pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) ->
     if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
     w.set(from[0], from[1], from[2], a);
     w.set(to[0], to[1], to[2], b);
+    true
+}
+
+/// Stirs soil: `volatile` and `char` µg of organic matter go from the cell at `up` to
+/// the one at `low` (either may be negative: the other way), and as much mineral the
+/// other way, so neither cell's mass changes. Each part takes its heat with it. Returns
+/// false, changing nothing, if either cell can't.
+pub fn stir(w: &mut World, up: [usize; 3], low: [usize; 3], volatile: i64, char: i64) -> bool {
+    if !writable(w, up) || !writable(w, low) { return false }
+    let subs = &w.subs;
+    let (a0, b0) = (*w.get(up[0], up[1], up[2]), *w.get(low[0], low[1], low[2]));
+    if a0.substance != SOIL || b0.substance != SOIL { return false }
+    let sh = subs[SOIL as usize].specific_heat.0;
+    let (mut a, mut b, mut heat) = (a0, b0, 0i128);
+    for (k, dm, sh) in [(VOLATILE, volatile, sh), (CHAR, char, CHAR_SPECIFIC_HEAT.0), (MINERAL, -volatile - char, sh)] {
+        a.solid[k].0 -= dm;
+        b.solid[k].0 += dm;
+        heat += if dm >= 0 { sensible(&a0, subs, dm, sh) as i128 } else { -(sensible(&b0, subs, -dm, sh) as i128) };
+    }
+    shift_solid_heat(&mut a, -heat);
+    shift_solid_heat(&mut b, heat);
+    keep_surface(&a0, &mut a, subs);
+    keep_surface(&b0, &mut b, subs);
+    if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
+    w.set(up[0], up[1], up[2], a);
+    w.set(low[0], low[1], low[2], b);
     true
 }
 
@@ -730,7 +817,12 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
     // The water goes with it as far as the lower cell's pores take it; the
     // rest stays where it was (a cell left with no solid holds it as a
     // pool of fluid).
-    let water = part(a0.water.0).min((b.water_capacity(subs).0 - b.water.0).max(0));
+    let water = part(a0.water.0).min((b.water_capacity(subs).0 - b.water.0 - b.ice.0).max(0));
+    // Its ice too, then (the odd µJ of the ice's chemical energy, which
+    // rounds down in each cell, is heat: below).
+    let ice = part(a0.ice.0).min((b.water_capacity(subs).0 - b.water.0 - b.ice.0 - water).max(0));
+    a.ice.0 -= ice;
+    b.ice.0 += ice;
     a.water.0 -= water;
     b.water.0 += water;
     // The heat that goes is the moved share of the solid's heat capacity.
@@ -739,6 +831,8 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
     let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
     shift_solid_heat(&mut a, -heat);
     shift_solid_heat(&mut b, heat);
+    let chem = |c: &Cell| ice_chemical(c.ice).0;
+    b.solid_energy.0 += chem(&a0) + chem(&b0) - chem(&a) - chem(&b);
     // A carcass collapsing releases the tissue water the cell below can't
     // hold: it drains on into the ground under it (purge fluid soaking into
     // the decomposition island), as far as the ground's pores take it,
@@ -752,7 +846,7 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
             // Up to 65 % of its pores, the wettest the decomposers still
             // work at full rate (`kin::f_wet`, Linn & Doran 1984): the
             // ground soaks it up without being waterlogged.
-            let dm = a.water.0.min((g.water_capacity(subs).0 * 650 / 1000 - g.water.0).max(0));
+            let dm = a.water.0.min((g.water_capacity(subs).0 * 650 / 1000 - g.water.0 - g.ice.0).max(0));
             if dm > 0 {
                 let cap0 = a.solid_capacity(subs).0 as i128;
                 let e = (a.skin.0 + a.solid_energy.0) as i128;
@@ -789,7 +883,7 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
         // Nothing solid left: the cell is air (with any fluid left lying in
         // it as open water); the heat left in its solid stores (its water's
         // share, and rounding) joins the gas.
-        if a.water.0 > 0 {
+        if a.water.0 > 0 || a.ice.0 > 0 {
             // The fluid left keeps the heat the solid stores still hold (by
             // now its own capacity is all that's left in them); open water
             // has no surface layer, so it all sits in the solid store.

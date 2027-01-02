@@ -32,9 +32,11 @@ struct Params {
 // brick the world doesn't hold), then the outside cell (20 words: gas,
 // energy, solid_energy, skin) and its side (29).
 @group(0) @binding(4) var<storage, read> table: array<u32>;
+// Two words a cell of scratch (the limiters, temperatures, the flames'
+// reach); then, from word `tally(0)` on, per tile what crossed the box's edge
+// (energy, then 7 gases), and the flag of a gas out of the compact range.
 @group(0) @binding(5) var<storage, read_write> limits: array<u32>;
-// Per tile: what crossed the box's edge (energy, then 7 gases).
-@group(0) @binding(6) var<storage, read_write> tallies: array<u32>;
+fn tally(o: u32) -> u32 { return P.slots * 1024u + o; }
 
 const OUT: u32 = 0xffffffffu;
 const NONE: u32 = 0xfffffffeu;
@@ -57,7 +59,7 @@ fn put_gas(copy: u32, c: u32, k: u32, v: I) {
     let o = gas_word(copy, c, k);
     if (P.compact != 0u) {
         // Out of the compact range: flag it (the host refuses the result).
-        if (v.y != 0u) { tallies[P.flag] = 1u; }
+        if (v.y != 0u) { limits[tally(P.flag)] = 1u; }
         state[o] = v.x;
     } else { state[o] = v.x; state[o + 1u] = v.y; }
 }
@@ -81,7 +83,7 @@ fn side(c: u32) -> Side {
         s.flame_fill = tsd(o + 16u); s.fuel_g = tsd(o + 18u); s.reached = tsd(o + 20u); s.water_g = tsd(o + 22u);
         s.cap_cond = tsd(o + 24u); s.cap_skin = tsd(o + 26u);
         let f = table[o + 28u];
-        s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 2u, 0u);
+        s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 3u, 0u);
         return s;
     }
     let o = c * SS;
@@ -90,7 +92,7 @@ fn side(c: u32) -> Side {
     s.flame_fill = lsd(o + 16u); s.fuel_g = lsd(o + 18u); s.reached = lsd(o + 20u); s.water_g = lsd(o + 22u);
     s.cap_cond = lsd(o + 24u); s.cap_skin = lsd(o + 26u);
     let f = sides_rw[o + 28u];
-    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 2u, 0u);
+    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 3u, 0u);
     return s;
 }
 
@@ -301,7 +303,7 @@ fn apply_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         }
         workgroupBarrier();
     }
-    if (live && gt0(my.fuel_g) && lt(my.t, my.t_skin)) {
+    if (live && my.permeable && gt0(my.fuel_g) && lt(my.t, my.t_skin)) {
         var lean = 0;
         for (var axis = 0u; axis < 2u; axis++) {
             for (var d = 0u; d < 2u; d++) {
@@ -336,7 +338,7 @@ fn apply_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         var s: array<I, 8>;
         for (var j = 0u; j < 8u; j++) { s[j] = I(0u, 0u); }
         for (var i = 0u; i < 64u; i++) { for (var j = 0u; j < 8u; j++) { s[j] = add(s[j], wtally[i][j]); } }
-        for (var j = 0u; j < 8u; j++) { tallies[w * 16u + 2u * j] = s[j].x; tallies[w * 16u + 2u * j + 1u] = s[j].y; }
+        for (var j = 0u; j < 8u; j++) { limits[tally(w * 16u + 2u * j)] = s[j].x; limits[tally(w * 16u + 2u * j + 1u)] = s[j].y; }
     }
 }
 
@@ -346,9 +348,21 @@ fn apply_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
 // no brick lies below (3 × 64). Costs ~280 B per active cell of transient
 // memory and saves half the face arithmetic, which §3 of the notes shows is
 // the limit while 64-bit arithmetic is emulated.
+// (In two bindings, so that neither passes the default limit on one before
+// the state itself does: 11 words a face in `faces`, 10 in `faces_b`.)
 @group(0) @binding(7) var<storage, read_write> faces: array<u32>;
-const FS: u32 = 21u;
+@group(0) @binding(6) var<storage, read_write> faces_b: array<u32>;
+const FA: u32 = 11u;
+const FB: u32 = 10u;
 const FACES_PER_SLOT: u32 = 1728u;
+// In `faces`: energy, carried heat (2 words each), gases 0 … 2, the flags;
+// in `faces_b`: gases 3 … 6, the flame. (Carrying uses the same places.)
+fn fa(s: u32, o: u32) -> I { let i = s * FA + o; return I(faces[i], faces[i + 1u]); }
+fn fb(s: u32, o: u32) -> I { let i = s * FB + o; return I(faces_b[i], faces_b[i + 1u]); }
+fn put_fa(s: u32, o: u32, v: I) { let i = s * FA + o; faces[i] = v.x; faces[i + 1u] = v.y; }
+fn put_fb(s: u32, o: u32, v: I) { let i = s * FB + o; faces_b[i] = v.x; faces_b[i + 1u] = v.y; }
+fn face_gas(s: u32, k: u32) -> I { if (k < 3u) { return fa(s, 4u + 2u * k); } return fb(s, 2u * k - 6u); }
+fn put_face_gas(s: u32, k: u32, v: I) { if (k < 3u) { put_fa(s, 4u + 2u * k, v); } else { put_fb(s, 2u * k - 6u, v); } }
 
 fn plus_slot(c: u32, axis: u32) -> u32 { return c / 512u * FACES_PER_SLOT + axis * 512u + c % 512u; }
 fn low_face(c: u32, axis: u32) -> u32 {
@@ -358,22 +372,18 @@ fn low_face(c: u32, axis: u32) -> u32 {
     return c / 512u * FACES_PER_SLOT + 1536u + axis * 64u + j;
 }
 fn store_face(s: u32, f: Face) {
-    let o = s * FS;
-    faces[o] = f.f.energy.x; faces[o + 1u] = f.f.energy.y; faces[o + 2u] = f.f.carried.x; faces[o + 3u] = f.f.carried.y;
-    for (var k = 0u; k < 7u; k++) { faces[o + 4u + 2u * k] = f.f.gas[k].x; faces[o + 5u + 2u * k] = f.f.gas[k].y; }
-    faces[o + 18u] = f.f.flame.x; faces[o + 19u] = f.f.flame.y;
-    faces[o + 20u] = select(0u, 1u, f.present) | select(0u, 2u, f.f.film);
+    put_fa(s, 0u, f.f.energy); put_fa(s, 2u, f.f.carried); put_fb(s, 8u, f.f.flame);
+    for (var k = 0u; k < 7u; k++) { put_face_gas(s, k, f.f.gas[k]); }
+    faces[s * FA + 10u] = select(0u, 1u, f.present) | select(0u, 2u, f.f.film);
 }
-fn fw(o: u32) -> I { return I(faces[o], faces[o + 1u]); }
 fn load_face(s: u32) -> Flux {
-    let o = s * FS;
     var f: Flux;
-    f.energy = fw(o); f.carried = fw(o + 2u);
-    for (var k = 0u; k < 7u; k++) { f.gas[k] = fw(o + 4u + 2u * k); }
-    f.flame = fw(o + 18u); f.film = (faces[o + 20u] & 2u) != 0u;
+    f.energy = fa(s, 0u); f.carried = fa(s, 2u); f.flame = fb(s, 8u);
+    for (var k = 0u; k < 7u; k++) { f.gas[k] = face_gas(s, k); }
+    f.film = (faces[s * FA + 10u] & 2u) != 0u;
     return f;
 }
-fn has_face(s: u32) -> bool { return (faces[s * FS + 20u] & 1u) != 0u; }
+fn has_face(s: u32) -> bool { return (faces[s * FA + 10u] & 1u) != 0u; }
 // The face slot on side `up` of cell c along axis, and the cell beyond.
 fn face_slot(c: u32, axis: u32, up: bool, permeable: bool) -> vec2<u32> {
     let n = step(c, axis, up, permeable);
@@ -389,12 +399,16 @@ fn faces_scratch(@builtin(global_invocation_id) id: vec3<u32>) {
     if (c >= P.slots * 512u) { return; }
     let perm = side(c).permeable;
     let p = lxyz(c % 512u);
-    for (var axis = 0u; axis < 3u; axis++) {
-        store_face(plus_slot(c, axis), face(c, step(c, axis, true, perm), vplus(c, axis), axis));
-        if (p[axis] == 0u) {
-            let dn = step(c, axis, false, perm);
-            if (dn == OUT || dn == NONE) { store_face(low_face(c, axis), face(dn, c, vminus(c, axis, dn), axis)); }
-        }
+    // (One call of `face`: compilers put a copy of all of it at each.)
+    for (var j = 0u; j < 6u; j++) {
+        let axis = j / 2u;
+        let low = j % 2u == 1u;
+        if (low && p[axis] != 0u) { continue; }
+        let n = step(c, axis, !low, perm);
+        if (low && n != OUT && n != NONE) { continue; }
+        var speed = 0;
+        if (low) { speed = vminus(c, axis, n); } else { speed = vplus(c, axis); }
+        store_face(select(plus_slot(c, axis), low_face(c, axis), low), face(select(c, n, low), select(n, c, low), speed, axis));
     }
 }
 
@@ -413,7 +427,7 @@ fn limits_scratch(@builtin(global_invocation_id) id: vec3<u32>) {
             let fs = face_slot(c, axis, up, perm);
             if (!has_face(fs.x)) { continue; }
             for (var k = 0u; k < 7u; k++) {
-                let g = fw(fs.x * FS + 4u + 2u * k);
+                let g = face_gas(fs.x, k);
                 if (up && gt0(g)) { leaving[k] = add(leaving[k], g); }
                 if (!up && isneg(g)) { leaving[k] = sub(leaving[k], g); }
             }
@@ -466,7 +480,7 @@ fn apply_scratch(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_in
                 }
             }
         }
-        if (gt0(my.fuel_g) && lt(my.t, my.t_skin)) {
+        if (my.permeable && gt0(my.fuel_g) && lt(my.t, my.t_skin)) {
             var lean = 0;
             for (var axis = 0u; axis < 2u; axis++) {
                 for (var d = 0u; d < 2u; d++) {
@@ -501,7 +515,7 @@ fn apply_scratch(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_in
         var s: array<I, 8>;
         for (var j = 0u; j < 8u; j++) { s[j] = I(0u, 0u); }
         for (var i = 0u; i < 64u; i++) { for (var j = 0u; j < 8u; j++) { s[j] = add(s[j], wtally[i][j]); } }
-        for (var j = 0u; j < 8u; j++) { tallies[w * 16u + 2u * j] = s[j].x; tallies[w * 16u + 2u * j + 1u] = s[j].y; }
+        for (var j = 0u; j < 8u; j++) { limits[tally(w * 16u + 2u * j)] = s[j].x; limits[tally(w * 16u + 2u * j + 1u)] = s[j].y; }
     }
 }
 
@@ -541,11 +555,21 @@ fn carry_skip() -> bool { return (P.steps & DYNAMIC) != 0u && (P.steps & 0xffffu
 
 // transport::advect_steps: as few sub-steps as the flow allows (CFL), the
 // most of every cell air passes through; P.accumulate is the most allowed.
+// With RP.pad0 (under the levels) of every cell the CPU works out
+// (`World::map_cells`), whose marks lie after each slot's flags: the velocity
+// it has of a cell that isn't one of them is zero.
+fn worked_out(c: u32) -> bool { return RP.pad0 == 0u || ((atomicLoad(&acc[ctl(CTL_FLAGS + 4u) + P.slots + c / 32u]) >> (c % 32u)) & 1u) != 0u; }
 @compute @workgroup_size(64)
 fn cfl_steps(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
-    if (c >= P.slots * 512u || !permeable_of(c)) { return; }
-    let tot = outflow_total(c);
+    if (c >= P.slots * 512u || !permeable_of(c) || !worked_out(c)) { return; }
+    var tot = I(0u, 0u);
+    for (var axis = 0u; axis < 3u; axis++) {
+        let dn = step(c, axis, false, true);
+        var minus = vminus(c, axis, dn);
+        if (dn != OUT && dn != NONE) { if (!worked_out(dn)) { minus = 0; } }
+        tot = add(tot, outflow(vplus(c, axis), minus));
+    }
     let n = tot.y + select(0u, 1u, tot.x != 0u);
     atomicMax(&acc[ctl_steps()], min(n, P.accumulate));
 }
@@ -554,10 +578,15 @@ fn outflow_total(c: u32) -> I {
     for (var axis = 0u; axis < 3u; axis++) {
         let plus = vplus(c, axis);
         let dn = step(c, axis, false, true);
-        let minus = vminus(c, axis, dn);
-        if (plus > 0) { t = add(t, share_of_speed(u32(plus))); }
-        if (minus < 0) { t = add(t, share_of_speed(u32(-minus))); }
+        t = add(t, outflow(plus, vminus(c, axis, dn)));
     }
+    return t;
+}
+// What leaves by a cell's two faces along an axis.
+fn outflow(plus: i32, minus: i32) -> I {
+    var t = I(0u, 0u);
+    if (plus > 0) { t = add(t, share_of_speed(u32(plus))); }
+    if (minus < 0) { t = add(t, share_of_speed(u32(-minus))); }
     return t;
 }
 fn face_share(total: I, u: i32) -> I {
@@ -571,8 +600,9 @@ fn temp_of(c: u32) -> I {
 }
 fn total_of(c: u32) -> I { return I(faces[2u * c], faces[2u * c + 1u]); }
 // Air is carried into and out of a cell that lets it through and has room
-// for some (transport::carries: open water filling its cell has none).
-fn permeable_of(c: u32) -> bool { return (sides_rw[c * SS + 28u] & 1u) != 0u && (sides_rw[c * SS + 6u] | sides_rw[c * SS + 7u]) != 0u; }
+// for some (transport::carries: open water filling its cell has none), and
+// no body in the way (flag 4).
+fn permeable_of(c: u32) -> bool { return (sides_rw[c * SS + 28u] & 5u) == 1u && (sides_rw[c * SS + 6u] | sides_rw[c * SS + 7u]) != 0u; }
 
 @compute @workgroup_size(64)
 fn carry_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -649,22 +679,21 @@ fn carry_apply(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invo
     if (t == 0u && w < P.slots * 8u) {
         var s: array<I, 8>;
         for (var j = 0u; j < 8u; j++) { s[j] = I(0u, 0u); }
-        if (P.accumulate != 0u) { for (var j = 0u; j < 8u; j++) { s[j] = I(tallies[w * 16u + 2u * j], tallies[w * 16u + 2u * j + 1u]); } }
+        if (P.accumulate != 0u) { for (var j = 0u; j < 8u; j++) { s[j] = I(limits[tally(w * 16u + 2u * j)], limits[tally(w * 16u + 2u * j + 1u)]); } }
         for (var i = 0u; i < 64u; i++) { for (var j = 0u; j < 8u; j++) { s[j] = add(s[j], wtally[i][j]); } }
-        for (var j = 0u; j < 8u; j++) { tallies[w * 16u + 2u * j] = s[j].x; tallies[w * 16u + 2u * j + 1u] = s[j].y; }
+        for (var j = 0u; j < 8u; j++) { limits[tally(w * 16u + 2u * j)] = s[j].x; limits[tally(w * 16u + 2u * j + 1u)] = s[j].y; }
     }
 }
 
 // ── carrying with each face worked out once ─────────────────────────────────
 // The same sub-step, in two passes: every face's carried flux into the face
-// scratch (16 words: 7 gases and the heat they hold, + from the lower cell
-// to the upper; zero where nothing is carried), then each cell adds its six.
+// scratch (its gases and carried heat: + from the lower cell to the upper;
+// zero where nothing is carried), then each cell adds its six.
 // Each face is a pure function of the sub-step's starting state, so this is
 // exactly what each side would compute for itself. The outflow totals sit
 // past the faces in the same scratch.
-const CF: u32 = 16u;
-fn total_slot(c: u32) -> u32 { return P.slots * FACES_PER_SLOT * CF + 2u * c; }
-fn total2(c: u32) -> I { let o = total_slot(c); return I(faces[o], faces[o + 1u]); }
+fn total_slot(c: u32) -> u32 { return P.slots * FACES_PER_SLOT * FB + 2u * c; }
+fn total2(c: u32) -> I { let o = total_slot(c); return I(faces_b[o], faces_b[o + 1u]); }
 
 @compute @workgroup_size(64)
 fn carry_prepare2(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -674,13 +703,12 @@ fn carry_prepare2(@builtin(global_invocation_id) id: vec3<u32>) {
     limits[2u * c] = t.x; limits[2u * c + 1u] = t.y;
     let tot = outflow_total(c);
     let o = total_slot(c);
-    faces[o] = tot.x; faces[o + 1u] = tot.y;
+    faces_b[o] = tot.x; faces_b[o + 1u] = tot.y;
 }
 
 // The carried flux across the face between lower cell lo and upper cell hi
 // (either may be OUT), u the velocity across it; + is lower to upper.
 fn carry_face(lo: u32, hi: u32, u: i32, s: u32) {
-    let o = s * CF;
     var gas_f: array<I, 7>;
     var heat_f = I(0u, 0u);
     for (var k = 0u; k < 7u; k++) { gas_f[k] = I(0u, 0u); }
@@ -703,8 +731,8 @@ fn carry_face(lo: u32, hi: u32, u: i32, s: u32) {
             if (u > 0) { gas_f[k] = m; heat_f = add(heat_f, e); } else { gas_f[k] = neg_(m); heat_f = sub(heat_f, e); }
         }
     }
-    for (var k = 0u; k < 7u; k++) { faces[o + 2u * k] = gas_f[k].x; faces[o + 2u * k + 1u] = gas_f[k].y; }
-    faces[o + 14u] = heat_f.x; faces[o + 15u] = heat_f.y;
+    for (var k = 0u; k < 7u; k++) { put_face_gas(s, k, gas_f[k]); }
+    put_fa(s, 2u, heat_f);
 }
 
 @compute @workgroup_size(64)
@@ -738,14 +766,13 @@ fn carry_apply2(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
                 for (var d = 0u; d < 2u; d++) {
                     let up = d == 1u;
                     let fs = face_slot(c, axis, up, true);
-                    let o = fs.x * CF;
                     // This cell is the lower one on its + face (it gives what flows up).
                     for (var k = 0u; k < 7u; k++) {
-                        let m = I(faces[o + 2u * k], faces[o + 2u * k + 1u]);
+                        let m = face_gas(fs.x, k);
                         g[k] = select(add(g[k], m), sub(g[k], m), up);
                         if (fs.y == OUT) { t_g[k] = select(add(t_g[k], m), sub(t_g[k], m), up); }
                     }
-                    let e = I(faces[o + 14u], faces[o + 15u]);
+                    let e = fa(fs.x, 2u);
                     energy = select(add(energy, e), sub(energy, e), up);
                     if (fs.y == OUT) { t_e = select(add(t_e, e), sub(t_e, e), up); }
                 }
@@ -768,8 +795,8 @@ fn carry_apply2(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     if (t == 0u && w < P.slots * 8u) {
         var s: array<I, 8>;
         for (var j = 0u; j < 8u; j++) { s[j] = I(0u, 0u); }
-        if (P.accumulate != 0u) { for (var j = 0u; j < 8u; j++) { s[j] = I(tallies[w * 16u + 2u * j], tallies[w * 16u + 2u * j + 1u]); } }
+        if (P.accumulate != 0u) { for (var j = 0u; j < 8u; j++) { s[j] = I(limits[tally(w * 16u + 2u * j)], limits[tally(w * 16u + 2u * j + 1u)]); } }
         for (var i = 0u; i < 64u; i++) { for (var j = 0u; j < 8u; j++) { s[j] = add(s[j], wtally[i][j]); } }
-        for (var j = 0u; j < 8u; j++) { tallies[w * 16u + 2u * j] = s[j].x; tallies[w * 16u + 2u * j + 1u] = s[j].y; }
+        for (var j = 0u; j < 8u; j++) { limits[tally(w * 16u + 2u * j)] = s[j].x; limits[tally(w * 16u + 2u * j + 1u)] = s[j].y; }
     }
 }

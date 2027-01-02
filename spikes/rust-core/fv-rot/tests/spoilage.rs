@@ -855,7 +855,7 @@ fn in_open_air_beetles_bring_dried_remains_to_bone_on_the_field_clock() {
 /// cold for insects (a real place at 10 °C on average has its summers). In
 /// damp shade (90 % humidity) it stays wet enough for microbes to go on, and
 /// comes to bone sooner than in the open. (Shade means humid air and nothing
-/// else: the slow clock has no sun, see the next test.)
+/// else here: neither is in the sun, for which see the next test.)
 #[test]
 fn a_carcass_mummifies_in_lasting_cold_and_rots_away_in_damp_shade() {
     let (cold, left) = to_bone(8, 500, true, 400);
@@ -866,14 +866,62 @@ fn a_carcass_mummifies_in_lasting_cold_and_rots_away_in_damp_shade() {
     assert!(shade < open, "day {shade} in damp shade, day {open} in the open");
 }
 
-/// A known gap: the slow clock has no sun, so a carcass in full sun and one
-/// in the shade warm, dry and rot alike.
+/// The sun warms and dries a carcass on the slow clock too, whether it stands in the sky
+/// or comes with the days' weather.
 #[test]
-#[should_panic(expected = "the sun warms and dries a carcass")] // fv-soak/known-gaps/
 fn a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade() {
     let sun = Sky { sun_w_m2: 800, sky_w_m2: 100, ..Sky::NIGHT };
     let (lit, shaded) = (to_bone_under(sun, 15, 500, true, 80).1, to_bone(15, 500, true, 80).1);
     assert_ne!(lit, shaded, "the sun warms and dries a carcass");
+}
+
+/// How much warmer than the shade, and how much sooner gone, on Lyneham's days: pigs in the
+/// sun near Saskatoon were 5.1 °C above the air in their dry stage in spring, in the shade
+/// 2.1, and dry after 42 days against 46; in summer 0.1 below the air in the sun and 3.0 above in the
+/// shade, and dry after 26 days in both
+/// (Sharanowski, Walker & Anderson 2008, read; one logger to each). Nothing is fitted to it, and it
+/// matches badly: ours are 5.4 above and 1.9 below in spring, 3.6 above and 1.5 below in summer, so
+/// the sun adds 7.3 and 5.1 °C to ours where it added 3.0 to theirs and took 3.1 off. The bounds
+/// here only say that the sun warms, by no more than 8 °C (README, "Pigs in sun and shade").
+/// Under a roof there is no sun.
+#[test]
+fn the_sun_warms_a_carcass_by_a_few_degrees() {
+    let run = |light: i64, roof: bool, died: u32| {
+        let c = celsius(12);
+        let k = (100 / fv_core::substance::CELL_MM) as usize;
+        let mut w = World::new(10 * k, 9 * k, 6 * k, 1, c);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        let table = w.subs.clone();
+        for z in 0..k { for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, z, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, c, &table)) } } }
+        for x in 3 * k..7 * k { for y in 3 * k..6 * k { for z in k..3 * k { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, c, &table)) } } }
+        if roof { for x in 0..w.nx { for y in 0..w.ny { w.set(x, y, 6 * k - 1, Cell::solid_of(fv_core::substance::STONE, 1000, 0, c, &table)) } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        let soft = |sim: &Sim| body(sim).iter().map(|c| c.solid[fv_core::cell::VOLATILE].0).sum::<i64>();
+        let had = soft(&sim);
+        let (mut above, mut bone, mut half) = (0.0, None, None);
+        for d in 0..90 {
+            let day = fv_weather::Lyneham::on(died + d);
+            rot.weather_ahead([fv_weather::Day { global_j: day.global_j * light, ..day }]);
+            rot.advance(&mut sim, DAY_MS);
+            let left = soft(&sim) * 1_000 / had;
+            if left < 500 && half.is_none() { half = Some(d + 1) }
+            if left < 250 && bone.is_none() { bone = Some(d + 1) }
+            let n = body(&sim).len() as f64;
+            if d >= 30 { above += body(&sim).iter().map(|c| mean_solid_temperature(c, &table).0 as f64 / 1_000.0 - 273.15).sum::<f64>() / n / 60.0 - day.air_mc as f64 / 1_000.0 / 60.0 }
+        }
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        (above, half, bone, soft(&sim))
+    };
+    for (season, died) in [("spring", 120), ("summer", 172)] {
+        let (sun, shade) = (run(1, false, died), run(0, false, died));
+        eprintln!("{season}: °C above the air from day 30 on, day half and three quarters gone: in the sun {:.1}, {:?}, {:?}; in the shade {:.1}, {:?}, {:?}", sun.0, sun.1, sun.2, shade.0, shade.1, shade.2);
+        assert!((1.0..=8.0).contains(&(sun.0 - shade.0)), "{:.1} °C warmer", sun.0 - shade.0);
+        assert!(sun.1.unwrap() <= shade.1.unwrap());
+        if season == "spring" { assert_eq!(run(1, true, died).3, run(0, true, died).3, "no sun under a roof") }
+    }
 }
 
 /// A pig-sized body dried out and stalled for 80 days (18 °C, 45 % humidity,
@@ -1036,6 +1084,39 @@ fn maggots_eat_no_faster_in_great_heat() {
     assert_eq!((hotter.0, fire.0), (0, 0));
 }
 
+/// Heat kills them: a body heated through (its flesh at 60 °C for a minute) while they feed
+/// has none left, loses no more to them while it is hot, and is laid on afresh once
+/// it cools. Without that minute the first brood feeds on.
+#[test]
+fn cooking_a_body_kills_the_maggots_on_it() {
+    let run = |cooked: bool| {
+        let (mut sim, mut rot) = a_small_body(20, 750, 1_000 * 235_500, 2_300);
+        rot.advance(&mut sim, 5 * DAY_MS);
+        let (age, eaten) = (rot.patches[&[2, 2, 1]].larvae, rot.eaten);
+        assert!(age > 80 && eaten > 0);
+        let to = |sim: &mut Sim, tc: i64| {
+            let mut w = sim.world.clone();
+            let mut c = *w.get(2, 2, 1);
+            c.set_temperature(celsius(tc), &w.subs);
+            w.set(2, 2, 1, c);
+            *sim = Sim::new(w, Sky::NIGHT);
+        };
+        if cooked { to(&mut sim, 60) }
+        rot.step(&mut sim, 60_000, book::Clock::Local);
+        let hot = (rot.patches[&[2, 2, 1]].work().larvae, rot.eaten - eaten);
+        if cooked { to(&mut sim, 20) }
+        rot.advance(&mut sim, DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        (hot, rot.patches[&[2, 2, 1]].larvae)
+    };
+    let (cooked, raw) = (run(true), run(false));
+    eprintln!("maggots' clock and what they ate in the hot minute, then their clock a day on: cooked {cooked:?}, raw {raw:?}");
+    assert_eq!(cooked.0, (0, 0), "dead");
+    assert_eq!(cooked.1, 19, "a fresh brood, a day old at 20 °C");
+    assert!(raw.0.0 > 0 && raw.1 > 100, "undisturbed");
+}
+
 /// Piglets put out in the cool half of the year: Dutch ones of 0.8 to 2.7 kg, caged at
 /// Den Ham from 2015 to 2019 (Biology 2023, 12:1164, read), were past active decay 38
 /// days on in spring; in winter they were still in it after 38 days, and past it by 92.
@@ -1092,6 +1173,78 @@ fn maggots_clear_a_dead_tit_within_ten_days() {
     }
 }
 
+/// The fat a small body has mixed into its flesh is told apart there: it takes up no water
+/// and rots as fat, so the lean is as wet as without it, and maggots get through nearly all
+/// of both before the bird is leather. (A gram of fat lies there as 2.5 g of flesh, which
+/// holds its energy.)
+#[test]
+fn fat_mixed_into_a_small_body_is_not_dry_meat() {
+    use fv_core::cell::VOLATILE;
+    let (sim, _) = a_small_body(17, 350, 4_280_000, 2_300);
+    let bone_by = |sim: Sim| {
+        let (mut sim, mut rot) = (sim, Rot::new());
+        rot.adopt_all(&sim);
+        let p = rot.patches[&[2, 2, 1]];
+        rot.advance(&mut sim, 6 * DAY_MS);
+        let left = rot.rot_state([2, 2, 1]).map_or(0, |s| s.left_permille);
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        (p, left)
+    };
+    let mut w = sim.world.clone();
+    let mut c = *w.get(2, 2, 1);
+    let (lean, fat) = (spoil::moisture(&c, &w.subs), 2_500_000);
+    c.solid[VOLATILE].0 += fat;
+    c.set_temperature(celsius(17), &w.subs);
+    w.set(2, 2, 1, c);
+    assert!((fv_core::hide::fat_in(&c, &w.subs) - fat).abs() < 1_000 && (spoil::moisture(&c, &w.subs) - lean).abs() <= 1, "{}", fv_core::hide::fat_in(&c, &w.subs));
+    let ((alone, a), (with, b)) = (bone_by(sim), bone_by(Sim::new(w, Sky::NIGHT)));
+    eprintln!("a dead tit in dry air has {a} ‰ left on day 6, with a gram of fat {b} ‰ (580 while it counted as dry meat)");
+    assert_eq!(alone.pool[LIT_S], 0);
+    assert!((with.pool[LIT_S] as i64 - fat).abs() < 1_000 && with.n.iter().sum::<u32>().abs_diff(alone.n.iter().sum()) < 200, "fat brings no nitrogen");
+    // (What is left dries before they are done, as the last of a quail does, below.)
+    assert!(a < spoil::BONE_BELOW && b < 200, "{a} and {b} ‰");
+}
+
+/// Food isn't fat. A cell of a dead body's flesh that holds only what was in its gut, and
+/// has no bone in it, rots with flesh's nitrogen: half gone in a month and all of it in a
+/// year, flies or none. (Taken for fat, it had no nitrogen, and without flies nearly a quarter was left.) The same
+/// soft matter with the bone of lean tissue, as `fv_body::die::gut_parts` writes a meal, starts alike;
+/// without flies that dries out before it is gone, as a small body does.
+#[test]
+fn food_alone_in_a_cell_rots_as_food_not_as_fat() {
+    let g = fv_core::substance::CELL_MM.pow(3); // µg: a millionth of a cell's cm³, 1 g at 10 cm
+    let run = |char: i64, insects: bool| {
+        let c = celsius(15);
+        let mut w = World::new(5, 5, 4, 1, c);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        let table = w.subs.clone();
+        for y in 0..5 { for x in 0..5 { w.set(x, y, 0, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, c, &table)) } }
+        let mut food = Cell { substance: flesh, solid: [Mass(200 * g), Mass(char), Mass(60 * g)], water: Mass(600 * g), ..Cell::default() };
+        food.set_temperature(c, &table);
+        w.set(2, 2, 1, food);
+        assert_eq!(fv_core::hide::fat_in(&food, &table), 0);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.params.insects = insects;
+        rot.adopt_all(&sim);
+        let p = rot.patches[&[2, 2, 1]];
+        let left: Vec<i64> = [30, 335].map(|d| { rot.advance(&mut sim, d * DAY_MS); let c = sim.world.get(2, 2, 1); if subs::is_tissue(&table, c.substance) { c.solid[0].0 / g } else { 0 } }).to_vec();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        (p.pool[LIT_S], p.n.iter().map(|&n| n as i64).sum::<i64>() / (g / 1_000), left)
+    };
+    let bone = 200 * g * 60 / 785;
+    for insects in [false, true] {
+        let (food, lean) = (run(0, insects), run(bone, insects));
+        eprintln!("200 g of food and of lean tissue, flies {insects}: fat, mg of nitrogen, g left after a month and a year: {food:?}, {lean:?}");
+        assert_eq!((food.0, food.1), (0, lean.1), "no fat, and flesh's nitrogen");
+        assert_eq!(lean.0, 0);
+        assert!(food.2[0] < 120 && food.2[1] == 0, "{food:?}");
+        if insects { assert!(lean.2[0] < 40 && lean.2[1] == 0, "maggots eat a meal with the rest: {lean:?}") }
+    }
+}
+
 /// Without flies the same bird only dries or rots slowly. No source says how
 /// fast, so this checks no pace: only that it never gains, and that the books
 /// hold over a year.
@@ -1120,26 +1273,30 @@ fn left_in_dry_air(grams: i64) -> i64 {
 /// towns, May to September, about 5 % of its weight in 2 to 4 days where none found it,
 /// and 9.6 % by ten caged controls (63 rats of 250 to 300 g; Inger et al. 2016, Ecology
 /// and Evolution 6:7015, read). Ours is 257 g on Lyneham's real days, in one cell of
-/// 10 cm or three of 5 cm. Not fitted.
+/// 10 cm or three of 5 cm. Not fitted. In the shade, as cages among town gardens may have been, and in the
+/// open sun at 10 cm. (At 5 cm it lies along three cells, with half as much again of its skin
+/// to the sun, and loses 10.7 % there: on the list of 5 cm gaps.)
 #[test]
 fn a_caged_rat_loses_as_little_in_three_days_as_in_english_towns() {
     use fv_weather::Lyneham;
     let weight = |sim: &Sim| body(sim).iter().fold((0, 0), |a, c| (a.0 + c.solid_mass().0 + c.water.0, a.1 + c.water.0));
     let along = if fv_core::substance::CELL_VOLUME_ML == 1_000 { 2..3 } else { 1..4 };
+    for light in [0, 1] {
     let (mut lost, mut water, mut n) = (0.0, 0.0, 0.0);
     for year in 0..21 { for died in [125, 155, 185, 215, 245] {
         let (mut sim, mut rot) = a_body_in(along.clone(), 15, 750, 260 * 235_500, 2_300);
         let had = weight(&sim);
         assert!((250_000_000..=300_000_000).contains(&had.0), "a rat of {} µg", had.0);
-        for d in 0..3 { rot.weather_ahead([Lyneham::on(year * 365 + died + d)]); rot.advance(&mut sim, DAY_MS) }
+        for d in 0..3 { let day = Lyneham::on(year * 365 + died + d); rot.weather_ahead([fv_weather::Day { global_j: day.global_j * light, ..day }]); rot.advance(&mut sim, DAY_MS) }
         let now = weight(&sim);
         lost += (had.0 - now.0) as f64 / had.0 as f64;
         water += (had.1 - now.1) as f64 / had.0 as f64;
         n += 1.0;
     } }
     let (lost, water) = (lost / n * 100.0, water / n * 100.0);
-    eprintln!("a caged rat loses {lost:.1} % of its weight in three days, {water:.1} of it water");
+    eprintln!("a caged rat in the {} loses {lost:.1} % of its weight in three days, {water:.1} of it water", if light == 0 { "shade" } else { "sun" });
     assert!((5.0..=9.6).contains(&lost), "{lost:.1} % in three days");
+    }
 }
 
 /// One batch of eggs is more than a small bird can feed, so it is eaten before
@@ -1328,27 +1485,60 @@ fn a_piece_boiling_at_its_surface_isnt_dried_as_well() {
     assert!(boiling > 0 && (both - boiling).abs() * 100 <= boiling * 3);
 }
 
-/// A known gap, 24 December 2026: water drains from a buried body into the
-/// soil below it, but none ever passes from soil to body, so one that dried
-/// before it was buried stays dry in wet ground. Real buried bodies follow
-/// the soil's water (Carter, Yellowlees & Tibbett 2010); no measured rate for
-/// the exchange has been found.
-#[test]
-#[should_panic(expected = "wet soil wets a dried body")] // fv-soak/known-gaps/
-fn a_dried_body_buried_in_wet_soil_takes_up_water() {
+/// A dried body buried in ground of `soil` ‰ water, at 10 °C: its water (‰ of its dry matter)
+/// at first and after `days`, stepped by the minute or in one go; and its water, µg, then.
+fn buried(soil: u32, days: i64, minutes: bool) -> (i64, i64, i64) {
     use fv_core::substance::SOIL;
     let t = celsius(10);
     let mut w = World::new(5, 5, 5, 1, t);
     let (flesh, _) = subs::add_local(&mut w.subs);
-    for z in 0..5 { for y in 0..5 { for x in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 300, t, &w.subs)) } } }
+    for z in 0..5 { for y in 0..5 { for x in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, soil as _, t, &w.subs)) } } }
     w.set(2, 2, 2, Cell::solid_of(flesh, 1000, 200, t, &w.subs));
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
-    let dry = sim.world.get(2, 2, 2).water.0;
-    rot.advance(&mut sim, 30 * DAY_MS);
+    let wet = |sim: &Sim| spoil::moisture(sim.world.get(2, 2, 2), &sim.world.subs);
+    let dry = wet(&sim);
+    if minutes { for _ in 0..days * 24 * 60 { rot.step(&mut sim, 60_000, book::Clock::Climate) } } else { rot.advance(&mut sim, days * DAY_MS) }
     assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
-    assert!(sim.world.get(2, 2, 2).water.0 > dry, "wet soil wets a dried body");
+    rot.check(&sim).unwrap();
+    (dry, wet(&sim), sim.world.get(2, 2, 2).water.0)
+}
+
+/// A body that dried before it was buried takes up water from wet ground, as real buried
+/// ones follow the soil's water (Carter, Yellowlees & Tibbett 2010), as fast as its hide lets
+/// water through (`fv_core::hide::soaked_up`; no measured rate of uptake was found), and by
+/// the minute as in one go. In soil too dry for plants it stays dry.
+#[test]
+fn a_dried_body_buried_in_wet_soil_takes_up_water() {
+    let (dry, wet, _) = buried(300, 30, false);
+    let parched = buried(80, 30, false);
+    eprintln!("a dried body a month in wet soil: {dry} to {wet} ‰ of water; in parched soil {}", parched.1);
+    assert!(wet > dry, "wet soil wets a dried body");
+    assert!(wet > 600, "no longer leather");
+    assert!(parched.1 <= parched.0);
+    // Bone holds little, and doesn't draw the ground dry to drain it below.
+    let bone = {
+        use fv_core::substance::SOIL;
+        let t = celsius(10);
+        let mut w = World::new(3, 3, 5, 1, t);
+        subs::add_local(&mut w.subs);
+        for z in 0..5 { for y in 0..3 { for x in 0..3 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 110, t, &w.subs)) } } }
+        w.set(1, 1, 3, part(subs::BONE_NAME, 0, &w));
+        let water = |s: &Sim| s.world.get(1, 1, 3).water.0;
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.advance(&mut sim, 200 * DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        let c = sim.world.get(1, 1, 3);
+        assert!(water(&sim) <= book::tissue_holds(c, &sim.world.subs), "{} µg in bone", water(&sim));
+        rot.seeped
+    };
+    assert_eq!(bone, 0, "µg drained through bone");
+    let (minutes, once) = (buried(300, 5, true).2, buried(300, 5, false).2);
+    assert!((minutes - once).abs() * 200 <= once, "{minutes} µg by the minute, {once} in one go");
 }
 
 /// Where a rabbit goes: Barton et al. 2019 (Food Webs) weighed 1 456 g
@@ -1383,4 +1573,14 @@ fn a_rabbits_mass_goes_where_barton_found_it() {
         for (what, mine, theirs) in got { eprintln!("humidity {} %: {what} {mine:.1} % of the fresh body (Barton {theirs} %)", rh / 10) }
         for (what, mine, theirs) in got { assert!((mine - theirs).abs() <= 8.0, "humidity {} %: {what} {mine:.1} %, not {theirs} %", rh / 10) }
     }
+}
+
+/// Bodies rot at the paces in `fv-rot-rates`, which the wildlife's valley shares: a rate changed here alone would make two rot models again.
+#[test]
+fn the_paces_are_the_shared_ones() {
+    use fv_rot_rates as shared;
+    let p = Params::default();
+    let paces = [p.k_flesh, p.k_fat, p.k_food];
+    assert_eq!(paces, [shared::FLESH_A_YEAR_MILLI, shared::FAT_A_YEAR_MILLI, shared::FOOD_A_YEAR_MILLI].map(shared::per_year_milli));
+    assert_eq!(p.larvae_rate, shared::LARVAE_RATE_PM);
 }

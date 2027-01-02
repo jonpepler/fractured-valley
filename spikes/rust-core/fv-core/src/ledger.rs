@@ -47,7 +47,7 @@ impl Totals {
         self.chemical += c.chemical(subs).0 as i128 * n;
         self.nuclear += c.nuclear.0 as i128 * n;
         self.solid_mass += c.solid_mass().0 as i128 * n;
-        self.water_mass += c.water.0 as i128 * n;
+        self.water_mass += (c.water.0 + c.ice.0) as i128 * n;
         for k in 0..GASES { self.gas_mass[k] += c.gas[k].0 as i128 * n }
     }
 
@@ -77,7 +77,7 @@ impl Totals {
         self.chemical += c.chemical(subs).0 as i128;
         self.nuclear += c.nuclear.0 as i128;
         self.solid_mass += c.solid_mass().0 as i128;
-        self.water_mass += c.water.0 as i128;
+        self.water_mass += (c.water.0 + c.ice.0) as i128;
         for k in 0..GASES { self.gas_mass[k] += c.gas[k].0 as i128 }
     }
 }

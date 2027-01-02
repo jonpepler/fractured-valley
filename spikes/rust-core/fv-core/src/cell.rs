@@ -40,6 +40,12 @@ pub struct Cell {
     /// (`substance::NONE`), lying in its bottom as open water (a puddle, a
     /// pool), filling `water / 1 kg` of the cell.
     pub water: Mass,
+    /// Frozen water: in a solid's pores (frozen ground, frost on grass), or,
+    /// in a cell with no solid, a frozen puddle or pond. Its heat is in the
+    /// same stores as liquid water's (at ice's own specific heat), and the
+    /// heat it gave up freezing beyond that is booked as chemical energy
+    /// ([`ice_chemical`]).
+    pub ice: Mass,
     /// The gas space: see [`Gas`].
     pub gas: [Mass; GASES],
     /// The gas's thermal energy above absolute zero, plus the latent heat
@@ -81,6 +87,13 @@ pub struct Cell {
     /// reaction the same tick, and swept by the sim at the tick's end, so it
     /// is never saved or hashed (always clear between ticks).
     pub held_flame: bool,
+    /// How much of the cell a living body fills, in sixteenths (0: nobody
+    /// there, to [`FILLED_MOST`]): so much less room for gas
+    /// ([`Cell::gas_volume_ml`]). It says that somebody is in the way of the
+    /// air, not that there is matter: that is the body's (fv-body, which sets
+    /// it by [`crate::world::World::fill`]). Kept in the marks byte's upper
+    /// half.
+    pub filled: u8,
     /// How far a flame front has worked into this cell's fine fuel, out of
     /// `FRONT_FULL` (zero: untouched; full: all of it reached). A 10 cm tuft doesn't
     /// catch at once: flame touching one side lights it a few cm at a time,
@@ -102,33 +115,53 @@ pub const LIT_BIT: u8 = 1;
 pub const LIVING_BIT: u8 = 2;
 pub const SLIPPED_BIT: u8 = 4;
 pub const STEAMED_BIT: u8 = 8;
-/// [`Cell::held_flame`]: only ever set inside a tick (never saved), carried to
-/// fv-gpu with the other marks.
-pub const HELD_FLAME_BIT: u8 = 16;
+/// [`Cell::held_flame`]: only ever set inside a tick (never saved), so it is
+/// past the saved byte, in the word a half-done tick's cells carry their
+/// marks in: to fv-gpu, and to a peer that shares it ([`Cell::marks_word`]).
+pub const HELD_FLAME_BIT: u32 = 256;
+/// Where in it [`Cell::filled`] starts: its upper four bits.
+pub const FILLED_SHIFT: u32 = 4;
+/// What [`Cell::filled`] counts in, and the most it may be: a body never
+/// takes all of a cell's air, or what was left would have nowhere to be.
+pub const FILLED_PARTS: i64 = 16;
+pub const FILLED_MOST: u8 = 15;
+/// The most a body may fill of a cell that wind still blows through: a
+/// sliver, a small bird. The rest stand in its way ([`Cell::shut`]).
+pub const FILLED_SLIVER: u8 = 1;
 
 impl Cell {
-    /// Its yes-or-no marks as one byte, for saves, hashes and fv-gpu:
-    /// [`LIT_BIT`], [`LIVING_BIT`], [`SLIPPED_BIT`], [`STEAMED_BIT`].
+    /// Its marks as one byte, for saves, hashes and fv-gpu: [`LIT_BIT`],
+    /// [`LIVING_BIT`], [`SLIPPED_BIT`], [`STEAMED_BIT`], and
+    /// [`Cell::filled`] from [`FILLED_SHIFT`] up (zero in a save from before
+    /// 29 Dec 2026).
     #[inline]
-    pub fn marks(&self) -> u8 { self.lit as u8 * LIT_BIT | self.living as u8 * LIVING_BIT | self.slipped as u8 * SLIPPED_BIT | self.steamed as u8 * STEAMED_BIT | self.held_flame as u8 * HELD_FLAME_BIT }
+    pub fn marks(&self) -> u8 { self.lit as u8 * LIT_BIT | self.living as u8 * LIVING_BIT | self.slipped as u8 * SLIPPED_BIT | self.steamed as u8 * STEAMED_BIT | self.filled.min(FILLED_MOST) << FILLED_SHIFT }
     /// Sets them from such a byte.
     #[inline]
-    pub fn set_marks(&mut self, m: u8) { self.lit = m & LIT_BIT != 0; self.living = m & LIVING_BIT != 0; self.slipped = m & SLIPPED_BIT != 0; self.steamed = m & STEAMED_BIT != 0; self.held_flame = m & HELD_FLAME_BIT != 0 }
+    pub fn set_marks(&mut self, m: u8) { self.lit = m & LIT_BIT != 0; self.living = m & LIVING_BIT != 0; self.slipped = m & SLIPPED_BIT != 0; self.steamed = m & STEAMED_BIT != 0; self.filled = m >> FILLED_SHIFT }
+    /// The marks as they are within a tick (fv-gpu, a tick shared between
+    /// peers): the saved byte, and [`HELD_FLAME_BIT`].
+    #[inline]
+    pub fn marks_word(&self) -> u32 { self.marks() as u32 | self.held_flame as u32 * HELD_FLAME_BIT }
+    /// Sets them from such a word.
+    #[inline]
+    pub fn set_marks_word(&mut self, m: u32) { self.set_marks(m as u8); self.held_flame = m & HELD_FLAME_BIT != 0 }
     pub fn solid_mass(&self) -> Mass { self.solid[0] + self.solid[1] + self.solid[2] }
     pub fn gas_mass(&self) -> Mass { self.gas.iter().copied().sum() }
-    pub fn has_solid(&self) -> bool { self.solid_mass().0 > 0 || self.water.0 > 0 }
+    pub fn has_solid(&self) -> bool { self.solid_mass().0 > 0 || self.water.0 > 0 || self.ice.0 > 0 }
 
-    /// Liquid water with no solid holding it: a puddle or pool lying in the
-    /// bottom of the cell. Its heat, light and evaporation are the water's
-    /// own (it is the same `water` a wet log holds, in a different place).
-    pub fn open_water(&self) -> bool { self.substance == NONE && self.water.0 > 0 }
+    /// Water with no solid holding it, liquid or frozen: a puddle or pool
+    /// lying in the bottom of the cell, or its ice. Its heat, light and
+    /// evaporation are the water's own (it is the same `water` a wet log
+    /// holds, in a different place).
+    pub fn open_water(&self) -> bool { self.substance == NONE && (self.water.0 > 0 || self.ice.0 > 0) }
 
     /// How deep open water stands in this cell, out of 2¹⁶ of the cell's
     /// height (1 g per mL fills the cell; 1 mm is 10 g on a 10 cm cell). Zero for
     /// water held in a solid.
     pub fn water_depth_q16(&self) -> i64 {
         if !self.open_water() { return 0 }
-        div_i128(self.water.0 as i128 * 65_536, WATER_PER_CELL.0 as i128).min(65_536) as i64
+        div_i128((self.water.0 + self.ice.0) as i128 * 65_536, WATER_PER_CELL.0 as i128).min(65_536) as i64
     }
 
     pub fn gas_capacity(&self) -> HeatCapacity {
@@ -139,7 +172,9 @@ impl Cell {
 
     pub fn solid_capacity(&self, subs: &[Substance]) -> HeatCapacity {
         let s = &subs[self.substance as usize];
-        (self.solid[VOLATILE] + self.solid[MINERAL]) * s.specific_heat + self.solid[CHAR] * CHAR_SPECIFIC_HEAT + self.water * WATER_SPECIFIC_HEAT
+        let c = (self.solid[VOLATILE] + self.solid[MINERAL]) * s.specific_heat + self.solid[CHAR] * CHAR_SPECIFIC_HEAT + self.water * WATER_SPECIFIC_HEAT;
+        // (Asked for many times a cell a tick, and nearly always with no ice.)
+        if self.ice.0 == 0 { c } else { c + self.ice * ICE_SPECIFIC_HEAT }
     }
 
     /// Heat capacity of everything in the cell.
@@ -226,6 +261,7 @@ impl Cell {
     pub fn chemical(&self, subs: &[Substance]) -> Energy {
         let s = &subs[self.substance as usize];
         let mut e = self.solid[VOLATILE] * s.volatile_chemical + self.solid[CHAR] * CHAR_CHEMICAL;
+        if self.ice.0 != 0 { e += ice_chemical(self.ice) }
         for k in 0..GASES { e += self.gas[k] * GAS_CHEMICAL[k] }
         e
     }
@@ -247,10 +283,33 @@ impl Cell {
         Mass(WATER_PER_CELL.0 / CELL_VOLUME_ML * ml)
     }
 
-    /// Room for gas, in millilitres.
+    /// Room for gas, in millilitres: what its matter leaves
+    /// ([`Cell::open_volume_ml`]) less what a living body fills. Whoever is
+    /// there, a sixteenth of a cell stays open if there was that much (so no
+    /// cell that carried air stops carrying it).
     pub fn gas_volume_ml(&self, subs: &[Substance]) -> i64 {
-        // Open water takes its own room (1 mL a gram); water in a solid sits in its pores.
-        let water_ml = if self.open_water() { (self.water.0 / 1_000_000).min(CELL_VOLUME_ML) } else { 0 };
+        Cell::beside_body(self.open_volume_ml(subs), self.filled)
+    }
+
+    /// What a body that fills `filled` of a cell leaves of the `open` mL its matter leaves.
+    pub fn beside_body(open: i64, filled: u8) -> i64 {
+        if filled == 0 { return open }
+        (open - CELL_VOLUME_ML * filled as i64 / FILLED_PARTS).max(open.min(CELL_VOLUME_ML / FILLED_PARTS))
+    }
+
+    /// Whether a body standing here keeps the wind out: air goes round it, as
+    /// round a post, and mixes and evens out its pressure with what is left
+    /// in the cell as with any other. (Carried through, it brought as much
+    /// air in as into an open cell, and packed it there: eight times too dense
+    /// round a man in a draught of 0.5 m/s.)
+    pub fn shut(&self) -> bool { self.filled > FILLED_SLIVER }
+
+    /// Room for gas with nobody in the cell, in millilitres.
+    pub fn open_volume_ml(&self, subs: &[Substance]) -> i64 {
+        // Open water takes its own room (1 mL a gram; its ice too, not the
+        // 1.09 mL a gram ice takes, so a full cell's pond stays in its
+        // cell); water in a solid sits in its pores.
+        let water_ml = if self.open_water() { ((self.water.0 + self.ice.0) / 1_000_000).min(CELL_VOLUME_ML) } else { 0 };
         CELL_VOLUME_ML - self.solid_share(subs).of(CELL_VOLUME_ML) - water_ml
     }
 

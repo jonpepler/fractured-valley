@@ -1,11 +1,11 @@
 //! Saving and loading rot (`fv_rot::save`): a run loaded half way goes on to
 //! the bit as the unbroken one.
 
-use fv_core::cell::Cell;
+use fv_core::cell::{Cell, MINERAL};
 use fv_core::checkpoint;
 use fv_core::rad::Sky;
 use fv_core::sim::Sim;
-use fv_core::substance::{GRASS, LEAVES, SOIL, WOOD};
+use fv_core::substance::{CELL_VOLUME_ML, GRASS, LEAVES, SOIL, WOOD};
 use fv_core::units::celsius;
 use fv_core::world::World;
 use fv_rot::kin::DAY_MS;
@@ -32,6 +32,14 @@ fn scene() -> (Sim, Rot) {
     rot.adopt(&sim, [8, 7, 1]);
     rot.set_coat([3, 3, 2], [90, 60, 40]);
     rot.set_covered([[2, 1], [0, 3]]);
+    // Someone's urine in the corner, with its urea.
+    let mut c = *sim.world.get(9, 8, 0);
+    c.solid[MINERAL].0 += 1_000_000 * CELL_VOLUME_ML / 1_000;
+    c.set_temperature(t, &table);
+    let mut w = sim.world.clone();
+    w.set(9, 8, 0, c);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    assert!(rot.add_urea(&mut sim, [9, 8, 0], 1_000_000 * CELL_VOLUME_ML / 1_000).is_some());
     (sim, rot)
 }
 
@@ -73,6 +81,7 @@ fn rot_saved_half_way_through_a_skip_goes_on_as_if_unbroken() {
         same(&whole, &broken, &format!("after {part} more days"));
     }
     assert!(whole.1.eaten > 0 && whole.1.wetted > 0, "flies and rain were part of it");
+    assert!(whole.1.volatilised > 0 && whole.1.patches[&[9, 8, 0]].alkali > 0, "and urine");
 }
 
 /// Played, and from played to skipped: what quiet patches are owed is kept.
@@ -209,8 +218,37 @@ fn a_save_made_just_after_an_edit_loads() {
     assert_eq!(whole.1.digest(), broken.1.digest());
 }
 
-/// Worlds saved before plant cover ('B'), before char that rots ('C') and before
-/// bluebottles' maggots ('D') open still, with what they lack worked out as for cells newly taken on, and with
+/// A small body saved before its mixed-in fat was told apart ('E') has it told apart on
+/// loading, and goes on as one that always had.
+#[test]
+fn a_small_bodys_fat_is_told_apart_in_an_older_save() {
+    use fv_core::cell::VOLATILE;
+    use fv_rot::{LIT_M, LIT_S};
+    let t = celsius(17);
+    let mut w = World::new(3, 3, 3, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    let table = w.subs.clone();
+    let mut c = Cell::solid_of(flesh, 20, 2_300, t, &table);
+    let fat = c.solid[VOLATILE].0 / 2;
+    c.solid[VOLATILE].0 += fat;
+    c.set_temperature(t, &table);
+    w.set(1, 1, 1, c);
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    let now = rot.patches[&[1, 1, 1]];
+    assert!((now.pool[LIT_S] as i64 - fat).abs() * 100 <= fat);
+    // As it was labelled then: all of it flesh.
+    let p = rot.patches.get_mut(&[1, 1, 1]).unwrap();
+    (p.pool[LIT_M], p.pool[LIT_S]) = (p.pool[LIT_M] + p.pool[LIT_S], 0);
+    let got = save::decode(&save::encode_as(&rot, &sim, b'E'), &sim).unwrap();
+    assert_eq!(got.patches[&[1, 1, 1]].pool, now.pool);
+    got.check(&sim).unwrap();
+}
+
+/// Worlds saved before plant cover ('B'), before char that rots ('C'), before
+/// bluebottles' maggots ('D'), before urea that takes hours ('E') and before the days to come
+/// had sunlight ('F') open still, with what they lack worked out as for cells newly taken on, and with
 /// the rates that changed since; rates someone set are left alone. They run on.
 #[test]
 fn saves_from_before_still_open() {
@@ -221,18 +259,19 @@ fn saves_from_before_still_open() {
     rot.params.larvae_rate = 125;
     let clock = |rot: &Rot| rot.patches[&[4, 3, 2]].larvae;
     assert_eq!(clock(&rot), 32, "17 °C for two days, as degree-days above 1 °C");
-    for v in [b'B', b'C', b'D'] {
+    for v in [b'B', b'C', b'D', b'E', b'F'] {
         let mut got = save::decode(&save::encode_as(&rot, &sim, v), &sim).unwrap();
         got.check(&sim).unwrap();
         assert_eq!(got.knows_cover(), v != b'B');
-        assert_eq!(got.params.larvae_rate, Params::default().larvae_rate);
-        assert_eq!((got.params.k_lit_m, got.params.k_lit_s), (if v == b'D' { rot.params.k_lit_m } else { Params::default().k_lit_m }, rot.params.k_lit_s));
+        assert_eq!(got.params.larvae_rate, if v >= b'E' { 125 } else { Params::default().larvae_rate });
+        assert_eq!((got.params.k_lit_m, got.params.k_lit_s), (if v >= b'D' { rot.params.k_lit_m } else { Params::default().k_lit_m }, rot.params.k_lit_s));
         assert_eq!(got.patches.len(), rot.patches.len());
         for (at, p) in &got.patches {
             let q = rot.patches[at];
             assert_eq!((p.pool, p.n, p.nh4, p.no3), (q.pool, q.n, q.nh4, q.no3));
         }
-        assert_eq!(clock(&got), 72, "kept as a greenbottle's");
+        assert_eq!(clock(&got), if v >= b'E' { 32 } else { 72 }, "kept as a greenbottle's");
+        assert!(v == b'F' || got.patches.values().all(|p| (p.urea, p.alkali) == (0, 0)), "urea broke down at once");
         assert!(got.patches.values().any(|p| p.rots_char > 0));
         got.set_covered([]);
         let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
@@ -241,6 +280,6 @@ fn saves_from_before_still_open() {
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
     }
     let slot = |v: u8| { let mut s = Sim::new(sim.world.clone(), Sky::NIGHT); s.ext.insert(fv_core::ext_tags::MICROBES, save::encode_as(&rot, &sim, v)); save::is_from_before(&s) };
-    assert_eq!([b'B', b'C', b'D', b'E'].map(slot), [true, true, true, false]);
+    assert_eq!([b'B', b'C', b'D', b'E', b'F', b'G'].map(slot), [true, true, true, true, true, false]);
     assert!(save::decode(&save::encode_as(&rot, &sim, b'A'), &sim).unwrap_err().contains("another version"));
 }

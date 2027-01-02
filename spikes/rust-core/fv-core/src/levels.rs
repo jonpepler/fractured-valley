@@ -9,7 +9,7 @@
 //! each holding the exact sum of its 64 children's gas masses (every
 //! species) and gas energy (`Cell::energy`, with the vapour's latent heat).
 //! Its *solids* stay at 10 cm in the world's cells, frozen: substance,
-//! bonds, solid parts, water, the solid's two energies, the nuclear store,
+//! bonds, solid parts, water and ice, the solid's two energies, the nuclear store,
 //! `lit` and `front` are kept as they were when the brick went coarse, and
 //! nothing changes them until it is refined again. A coarse brick's world
 //! cells hold those kept solids plus a *ghost* of the coarse gas (see
@@ -448,6 +448,12 @@ pub struct Params {
 /// zero and spreads: the exact record covered 16–21 k bricks after 10 s with
 /// nothing happening, and kept growing.
 pub const DEFAULT_TOL: Fields = [25, 82, 1, 1, 1, 1, 1, 1];
+
+/// What a coarse cell beside the fine level has for it ([`Levels::edge_budget`]):
+/// its stores now (its coarse step's change and register so far in), what
+/// the edge may still take of each gas this coarse step, and its ghosts.
+#[derive(Clone, Copy, Debug)]
+pub struct EdgeBudget { pub now: Fields, pub gas: [i64; GASES], pub ghosts: u32 }
 
 /// A level state's sub-step and step counts, or why not: fine ticks into the
 /// coarse step (`end_tick` turns it over at [`SUBCYCLE`]), and coarse steps
@@ -1554,7 +1560,12 @@ fn heat_kept(w: &mut World, k: [i32; 3], d: &[(usize, i64, i64)]) {
     if d.is_empty() { return }
     let kept = w.kept.get_mut(&k).expect("a coarse brick without cells has kept solids");
     let mut cells = kept.expand();
-    for &(l, ds, dk) in d { cells[l].solid_energy.0 += ds; cells[l].skin.0 += dk }
+    for &(l, ds, dk) in d {
+        cells[l].solid_energy.0 += ds;
+        cells[l].skin.0 += dk;
+        // (Past 0 °C its water freezes or melts, as a resident brick's does: `kept_heat`.)
+        crate::chem::freeze_and_melt(&mut cells[l], &w.subs);
+    }
     *kept = crate::world::Kept::of(&cells);
 }
 
@@ -1704,7 +1715,7 @@ impl Levels {
             let cell = w.get(g[0], g[1], g[2]);
             room += cell.gas_volume_ml(subs);
             permeable &= cell.permeable(subs);
-            open |= (transport::carries(cell, subs) as u64) << k;
+            open |= (transport::airy(cell, subs) as u64) << k;
             pores |= ((cell.gas_volume_ml(subs) > 0) as u64) << k;
             drag += crate::flow::bed_drag(cell, subs);
             fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
@@ -2010,13 +2021,14 @@ impl Levels {
         per_index(self.coarse.len(), |c| if self.p.sparse && !self.covered(c) { self.geo[c].leaf } else { leaf_layers(w, self.cxyz(c)) })
     }
 
-    /// The children of coarse cell `c3` air is carried through, and those
+    /// The children of coarse cell `c3` air is carried through (whoever
+    /// stands there: the coarse level sees no bodies), and those
     /// with any room for gas (bit `k` for child `k`), from the world's cells.
     fn kid_masks(w: &World, c3: [usize; 3]) -> (u64, u64) {
         (0..KIDS).fold((0u64, 0u64), |(m, p), k| {
             let g = kid_xyz(c3, k);
             let cell = w.get(g[0], g[1], g[2]);
-            (m | (transport::carries(cell, &w.subs) as u64) << k, p | ((cell.gas_volume_ml(&w.subs) > 0) as u64) << k)
+            (m | (transport::airy(cell, &w.subs) as u64) << k, p | ((cell.gas_volume_ml(&w.subs) > 0) as u64) << k)
         })
     }
 
@@ -2954,6 +2966,16 @@ impl Levels {
     /// (as [`Levels::diffuse`] and [`Levels::advect`] do).
     pub fn book_edge(&mut self, c: usize, d: &Cell) { self.book(c, d) }
 
+    /// What the edge's carrying starts from at coarse cell `c`, for a port of
+    /// [`Levels::carry_scale`] and [`Levels::carry_edges`].
+    pub fn edge_budget(&self, c: usize) -> EdgeBudget {
+        EdgeBudget {
+            now: core::array::from_fn(|f| self.coarse[c][f] + self.dc[c][f] + self.register[c][f]),
+            gas: core::array::from_fn(|k| self.edge_share(c, k) - self.pulled[c][k]),
+            ghosts: self.ghosts_of[c].max(1),
+        }
+    }
+
     /// The least energy coarse cell `c` may hold once this step's change and
     /// register so far are in: its vapour's latent heat (its gas at 0 K).
     /// An energy-only booking (radiation, a ghost's heat) that would take it
@@ -3171,7 +3193,7 @@ impl Levels {
         let c = self.coarse_of(xyz[0], xyz[1], xyz[2]);
         if has_air[c] == 0 { has_air[c] = 1 + (Levels::kid_masks(w, self.cxyz(c)).0 != 0) as u8 }
         let cell = &w.cells[i];
-        if has_air[c] == 2 { transport::carries(cell, &w.subs) } else { cell.gas_volume_ml(&w.subs) > 0 }
+        if has_air[c] == 2 { transport::airy(cell, &w.subs) } else { cell.gas_volume_ml(&w.subs) > 0 }
     }
 
     /// Carrying with the level edge (as `transport::advect`).
@@ -3398,20 +3420,23 @@ impl Levels {
     /// exchange each, and the coarse cells there stood a quarter short of
     /// their air: WO31 bug 19.)
     fn background_face_at(&self, w: &World, e: &Edge, u: i64, share: Fraction) -> Option<transport::Flux> {
+        let donor = self.background_donor(w, e, u)?;
+        Some(transport::carry_from(&donor, donor.gas_temperature(), share, if u > 0 { 1 } else { -1 }))
+    }
+
+    /// The cell of background air that `background_face_at` carries from:
+    /// the background's, in the room of the face's donor.
+    pub fn background_donor(&self, w: &World, e: &Edge, u: i64) -> Option<Cell> {
         let g = self.gen.as_ref()?;
         if u == 0 { return None }
-        let bg_cell = |i: usize, c: usize| -> Cell {
-            let mut d = Cell::default();
-            let (room, total) = (w.cells[i].gas_volume_ml(&w.subs) as i128, self.geo[c].room as i128);
-            if total <= 0 { return d }
-            for k in 0..GASES { d.gas[k] = Mass((g.bg[c][k] as i128 * room / total) as i64) }
-            d.energy = Energy((g.bg[c][ENERGY] as i128 * room / total) as i64);
-            d
-        };
-        let fc = self.cidx_opt(e.x as usize / R, e.y as usize / R, e.z as usize / R).expect("a fine cell outside the levels");
-        let (fine, ghost) = (bg_cell(e.fine as usize, fc), bg_cell(e.ghost as usize, e.c as usize));
-        let (lower, upper) = if e.dir > 0 { (fine, ghost) } else { (ghost, fine) };
-        Some(if u > 0 { transport::carry_from(&lower, lower.gas_temperature(), share, 1) } else { transport::carry_from(&upper, upper.gas_temperature(), share, -1) })
+        let fine = (u > 0) == (e.dir > 0);
+        let (i, c) = if fine { (e.fine as usize, self.cidx_opt(e.x as usize / R, e.y as usize / R, e.z as usize / R).expect("a fine cell outside the levels")) } else { (e.ghost as usize, e.c as usize) };
+        let mut d = Cell::default();
+        let (room, total) = (w.cells[i].gas_volume_ml(&w.subs) as i128, self.geo[c].room as i128);
+        if total <= 0 { return Some(d) }
+        for k in 0..GASES { d.gas[k] = Mass((g.bg[c][k] as i128 * room / total) as i64) }
+        d.energy = Energy((g.bg[c][ENERGY] as i128 * room / total) as i64);
+        Some(d)
     }
 
     /// After radiation (which runs over every brick, the ghosts as cells):
@@ -3424,7 +3449,7 @@ impl Levels {
                 let i = b * BRICK_CELLS + l;
                 let was = self.saved[s * BRICK_CELLS + l];
                 let now = w.cells[i];
-                debug_assert_eq!((now.gas, now.water, now.solid), (was.gas, was.water, was.solid), "radiation moved mass in a coarse brick");
+                debug_assert_eq!((now.gas, now.water, now.ice, now.solid), (was.gas, was.water, was.ice, was.solid), "radiation moved mass in a coarse brick");
                 let mut was = was;
                 // The kept solid keeps its own change (a roof cooling to the
                 // night sky cools the roof, not the 40 cm cell's air, whose
@@ -3614,6 +3639,9 @@ impl Levels {
     /// - A solid air blows through (grass, leaves, twigs) trades with its own
     ///   40 cm cell's air over its own surface ([`Levels::thin_heat`]).
     ///
+    /// A solid that this, or the sun and sky since the last step, took past
+    /// 0 °C freezes or melts its water, as at 10 cm (`chem::freeze_and_melt`).
+    ///
     /// Faces on the box's edge trade nothing. On a sparse pool, a face to a brick that
     /// isn't resident trades nothing either, so the result equals the whole
     /// box's only when every brick it touches is resident.
@@ -3681,9 +3709,10 @@ impl Levels {
                         let mut q = p;
                         q[axis] = v as usize;
                         let n = w.get(q[0], q[1], q[2]);
-                        !n.has_solid() && transport::carries(n, &subs)
+                        !n.has_solid() && transport::airy(n, &subs)
                     }).count().max(1) as i64;
                     self.thin_heat(&mut c, &subs, cell, open, w.ambient);
+                    crate::chem::freeze_and_melt(&mut c, &subs);
                     w.cells[i] = c;
                     w.next[i] = c;
                     continue;
@@ -3710,7 +3739,7 @@ impl Levels {
                     if v < 0 || v >= dims[axis] as i64 { continue }
                     let mut q = p;
                     q[axis] = v as usize;
-                    if !transport::carries(w.get(q[0], q[1], q[2]), &subs) { continue }
+                    if !transport::airy(w.get(q[0], q[1], q[2]), &subs) { continue }
                     // An open cell of a refined brick: the edge's (`Levels::diffuse`).
                     if let Some(j) = w.try_idx(q[0], q[1], q[2]) { if !kept(self, w, j) { continue } }
                     let Some(cell) = self.cidx_opt(q[0] / R, q[1] / R, q[2] / R) else { continue };
@@ -3739,6 +3768,7 @@ impl Levels {
                     if surface { c.skin += e } else { c.solid_energy += e }
                     self.coarse[cell][ENERGY] -= e.0;
                 }}
+                crate::chem::freeze_and_melt(&mut c, &subs);
                 w.cells[i] = c;
                 w.next[i] = c;
             }
@@ -4229,6 +4259,7 @@ impl Levels {
             n = self.slots.len();
         }
         self.regrids_changed += 1;
+        for b in 0..n { if want[b] && !self.is_coarse[b] { if let Some(s) = w.index.slot(self.gkey(b)) { w.unfill_brick(s) } } }
         let refine: Vec<usize> = self.order(n).into_iter().filter(|&b| self.is_coarse[b] && !want[b]).collect();
         // New coarse bricks' cells: the exact sums of their children.
         self.restrict_cells(w, false);
@@ -5227,19 +5258,36 @@ impl Levels {
     /// [`Levels::ghost_cell`] for every cell of box brick `k`, into `out`
     /// (the same cells: its brick and each of its coarse cells looked up
     /// once).
-    pub fn ghost_brick(&self, w: &World, k: [i32; 3], out: &mut [Cell]) {
+    pub fn ghost_brick(&self, w: &World, k: [i32; 3], out: &mut [Cell]) { self.ghost_brick_from(w, k, &self.ghost_fields(k), true, out) }
+
+    /// What brick `k`'s ghosts are made of besides its kept solids: each of
+    /// its coarse cells' stores and gas room, or none where the levels don't
+    /// cover it (background air). While these and the kept solids stay the
+    /// same, so do its cells as the window sees them (for a port that keeps
+    /// what it made of them).
+    pub fn ghost_fields(&self, k: [i32; 3]) -> [Option<(Fields, i64)>; CC] {
+        let o = k.map(|v| v as usize * CPB);
+        core::array::from_fn(|j| self.cidx_opt(o[0] + j % CPB, o[1] + j / CPB % CPB, o[2] + j / (CPB * CPB)).map(|c| (self.coarse[c], self.geo[c].room)))
+    }
+
+    /// [`Levels::window_cell`] for every cell of box brick `k`, which holds
+    /// no 10 cm cells, into `out`.
+    pub fn window_brick_away(&self, w: &World, k: [i32; 3], from: &[Option<(Fields, i64)>; CC], out: &mut [Cell]) { self.ghost_brick_from(w, k, from, false, out) }
+
+    /// (`booked`: its energy with what the register holds.)
+    fn ghost_brick_from(&self, w: &World, k: [i32; 3], from: &[Option<(Fields, i64)>; CC], booked: bool, out: &mut [Cell]) {
         let brick = w.brick_ref(k[0] as usize, k[1] as usize, k[2] as usize);
         let o = [k[0] as usize * B, k[1] as usize * B, k[2] as usize * B];
         const _: () = assert!(B % R == 0);
         for cz in 0..B / R { for cy in 0..B / R { for cx in 0..B / R {
             let c3 = [o[0] / R + cx, o[1] / R + cy, o[2] / R + cz];
-            let (fields, total) = match self.cidx_opt(c3[0], c3[1], c3[2]) {
+            let (fields, total) = match from[(cz * CPB + cy) * CPB + cx] {
                 // Its energy with what the register holds so far this step:
                 // the windows' radiation books a ghost's heat there, and a
                 // ghost made from the step's start gave the same heat again
                 // every tick (a drained cell's down below 0 K; derived from
                 // saved state, so a save carries on identically).
-                Some(c) => { let mut f = self.coarse[c]; f[ENERGY] += self.register[c][ENERGY]; (f, self.geo[c].room) }
+                Some((mut f, room)) => { if booked { f[ENERGY] += self.register[self.cidx(c3[0], c3[1], c3[2])][ENERGY] } (f, room) }
                 None => { let (f, g) = self.untracked_cell(w, c3); (f, g.room) }
             };
             for dz in 0..R { for dy in 0..R { for dx in 0..R {
@@ -5590,11 +5638,14 @@ impl Levels {
                     // Read by the reaction only, which runs on the sim's own
                     // world: a new pool's.
                     ww.daylight_w_m2 = 0; ww.held_flames.clear();
+                    // (A window's cells are filled as the world's are; only the
+                    // sim's own world is asked which.)
+                    ww.forget_filled();
                     // Every field of `World` is named here, so one added later
                     // fails to compile until it is reset above (or shown not to
                     // need it): set by `new_pool` and matched by `reuse`, or
                     // reset above.
-                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, lying: _, lying_touch: _, lying_key: _, radiate_as: _, writes: _, kept_edits: _, levelled: _, fat_bricks: _, daylight_w_m2: _, held_flames: _ } = &ww;
+                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, lying: _, lying_touch: _, lying_key: _, radiate_as: _, writes: _, kept_edits: _, levelled: _, fat_bricks: _, daylight_w_m2: _, held_flames: _, filled_at: _ } = &ww;
                     debug_assert_eq!(cells.len(), n * BRICK_CELLS, "a reused window pool has a cell per held brick");
                     ww
                 }
@@ -5810,7 +5861,7 @@ impl Levels {
                 let (lx, ly, lz) = World::local_xyz(l);
                 let (x, y, z) = (k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
                 let was = match ws { Some(ws) => w.cells[ws * BRICK_CELLS + l], None => wb.saved[wb.at[s] + l] };
-                assert_eq!((c.gas, c.water, c.solid, c.substance), (was.gas, was.water, was.solid, was.substance), "the window changed matter in a coarse brick");
+                assert_eq!((c.gas, c.water, c.ice, c.solid, c.substance), (was.gas, was.water, was.ice, was.solid, was.substance), "the window changed matter in a coarse brick");
                 if c.bonds != was.bonds {
                     // A bond from a refined cell into the ring's rigid ground broke:
                     // the kept solid keeps the change, and the brick is refined next.
@@ -6146,7 +6197,7 @@ impl Levels {
             f[ENERGY] += q.energy.0;
             geo.room += cell.gas_volume_ml(subs);
             geo.permeable &= cell.permeable(subs);
-            geo.open |= (transport::carries(&cell, subs) as u64) << k;
+            geo.open |= (transport::airy(&cell, subs) as u64) << k;
             geo.pores |= ((cell.gas_volume_ml(subs) > 0) as u64) << k;
             geo.drag += crate::flow::bed_drag(&cell, subs);
             geo.fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
@@ -6711,6 +6762,38 @@ impl Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ground a box's pool doesn't hold thaws and freezes as heat comes and
+    /// goes ([`heat_kept`]), its energy exact: never left as ice above 0 °C
+    /// or water below it.
+    #[test]
+    fn kept_ground_thaws_and_freezes_with_the_heat_it_is_given() {
+        use crate::{cell::Cell, substance::*, units::*, world::{Kept, World}};
+        let mut w = World::new(16, 8, 8, 3, celsius(-5));
+        let subs = w.subs.clone();
+        let mut soil = Cell::solid_of(SOIL, 1000, 200, celsius(-5), &subs);
+        (soil.ice, soil.water) = (soil.water, Mass(0));
+        soil.set_temperature(celsius(-5), &subs);
+        w.kept.insert([1, 0, 0], Kept::of(&vec![soil; crate::world::BRICK_CELLS]));
+        let past = |c: &Cell| { let t = c.solid_temperature(&subs); c.ice.0 > 0 && t.0 > celsius(0).0 + 500 || c.water.0 > 0 && t.0 < celsius(0).0 - 500 };
+        let held = |w: &World| (0..crate::world::BRICK_CELLS).map(|l| w.kept[&[1, 0, 0]].cell(l)).fold((0i128, 0i64, 0i64, 0), |a, c| (a.0 + (c.thermal() + c.chemical(&subs)).0 as i128, a.1 + c.ice.0, a.2 + c.water.0, a.3 + past(&c) as i32));
+        let start = held(&w);
+        let mut given = 0i128;
+        // (The core's share and the surface's by their capacities: 40 kJ, then back.)
+        let (cs, ct) = (soil.skin_capacity(&subs).0, soil.solid_capacity(&subs).0);
+        let mut seen = [false; 2];
+        for t in 0..80 {
+            let e = if t < 40 { 1_000_000_000i64 } else { -1_000_000_000 };
+            let k = (e as i128 * cs as i128 / ct as i128) as i64;
+            heat_kept(&mut w, [1, 0, 0], &[(7, e - k, k), (300, e - k, k)]);
+            given += 2 * e as i128;
+            let now = held(&w);
+            assert_eq!((now.0 - start.0, now.1 + now.2, now.3), (given, start.1, 0), "step {t}");
+            seen[0] |= now.2 > 0;
+            seen[1] |= t > 40 && now.1 > start.1 / 2 && now.2 < start.1 / 256;
+        }
+        assert_eq!(seen, [true, true], "it thawed, and froze again: {:?}", held(&w));
+    }
 
     thread_local! {
         /// Later carrying sub-steps whose kept faces were checked against

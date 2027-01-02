@@ -22,22 +22,32 @@
 //   6. rad_settle: the traced part's deposits replace that part in the
 //      steady cache; each cell gives up what it emitted and keeps what it
 //      absorbed, the sum of the cache's parts included.
+//   7. rad_pack (a window's): what changed, packed for the host.
 //
 // A tick traces one part of the steady sources (U.part, rad::steady_part),
 // in the same pass as the emission. With no cache yet it traces all four:
 // first the other three, each in a pass of its own that only stores its
 // part (U.emit == 0), then the tick's own pass.
 //
-// The world's cells are uploaded in fv-core's own cell order (brick by
-// brick), so a cell's index is the one the CPU seeds its streams with.
+// The world's bricks each lie in a slot, its cells in fv-core's order. A
+// whole box's brick is in the slot of its own number. A window of the
+// levels is a sparse box (U.sparse): it holds only the bricks light meets
+// something in, in any slots, with holes. The rest of it is clear air
+// (rad::held), which a walk crosses as a clear brick. Tables after the cells
+// say which brick is where, and the streams are seeded by a cell's index in
+// the full box, as on the CPU. The bricks at such a box's sides and top that
+// it doesn't hold still let the sky and the surroundings in
+// (rad::implicit_edge_bricks): they are numbered on after the slots, and
+// only the counts, the emission and the tallies know of them.
 
 struct RadParams {
     n: u32, nx: u32, ny: u32, nz: u32,
     // The part of the steady sources this pass traces (0..4).
-    bx: u32, by: u32, bricks: u32, part: u32,
+    bx: u32, by: u32, part: u32,
     cap_p: u32, cap_s: u32, cap_b: u32,
-    // Nonzero: the cells come from (rad_gather) and the results go to the
-    // brick pool's state (binding 8), its copy at word `pool_copy`.
+    // 1: the cells come from (rad_gather) and the results go to the brick
+    // pool's state (binding 8), its copy at word `pool_copy`; 2: so do those
+    // of the bricks U.at_pool names, and the results come back as well.
     pool: u32, pool_copy: u32,
     // The beams' scatter pool's packet slots (see `scatter`).
     cap_sc: u32,
@@ -46,33 +56,59 @@ struct RadParams {
     emit: u32,
     // The most threads a packet-tracing kernel runs (`walk_list`).
     lanes: u32,
+    // Nonzero: a sparse box. The slots in use, those and the edge bricks not
+    // held, and the most of these there is room for (`n`: the slots' cells
+    // there is room for).
+    sparse: u32, live: u32, all: u32, nb: u32,
+    // The tables after the cells: each brick number's place in the full box
+    // (a hole: NOT_HELD), the slot of each place, each slot's in the pool
+    // (NOT_HELD: sent by the host; with TAKE_ONLY: a brick whose results the
+    // pool must not have).
+    at_brick: u32, at_held: u32, at_pool: u32,
+    // Slots in the list of what the host must place (`push_exit`), and
+    // whether packets leaving by a side or the floor go into it.
+    cap_x: u32, exits: u32,
+    // The pool's layout: words in a copy, where its heat group starts,
+    // whether its gases are 32 bits.
+    pool_words: u32, pool_heat: u32, pool_compact: u32,
+    // All the parts of the steady sources traced this tick, a bit each.
+    parts: u32,
+    // Where the land seen from each side cell starts (rad::Horizon).
+    at_sides: u32,
 }
 @group(0) @binding(0) var<uniform> U: RadParams;
-// Each cell's stores (CW words, see `load`).
+// Per slot, CW words a cell, field by field (512 cells' first words, then
+// their second: see `load`), then the tables (U.at_brick).
 @group(0) @binding(1) var<storage, read> cells: array<u32>;
 // The per-tick world constants (first 256 words), then the substances and
 // fv-core's tables (offsets R_* set by the host).
 @group(0) @binding(2) var<storage, read> tab: array<u32>;
-// Per cell 3 counts (then their offsets within the brick), the optics
-// bytes, per brick 3 sums (then offsets), the 3 totals, 12 indirect words,
+// Per cell 3 counts (then their offsets within the brick; the edge bricks
+// not held too), the optics bytes, per brick 3 sums (then offsets), the 3
+// totals, 12 indirect words,
 // then the 3 totals' highest over this tick's passes and the beams'
 // scatters' highest (for the host), then per brick whether it is all clear.
 @group(0) @binding(3) var<storage, read_write> scr: array<u32>;
 // The packets (PW words each): the emitted, then the steady ones, then the
-// beams (BW words each), then the beams' scatter pool (U.cap_sc packets).
+// beams (BW words each), then the beams' scatter pool (U.cap_sc packets),
+// then the host's list (`push_exit`).
 @group(0) @binding(4) var<storage, read_write> pk: array<u32>;
 // Per cell EW words from the emission, then per cell RW words of results.
 @group(0) @binding(5) var<storage, read_write> outb: array<u32>;
 // Deposits: per cell 12 words (gas, solid, light ×3, dose), then the steady
 // sources' per cell 10 (gas, solid, light ×3), then per brick 6 (escaped,
 // escaped from the steady sources, came in from the sky and surroundings),
-// then the count of the beams' scatters (`scatter`).
+// then the count of the beams' scatters (`scatter`) and three counters
+// (`walk_ctr`); then, kept over the tick's passes, the count of the host's
+// list, the infrared that left by a side or the floor (2 words) and the
+// words rad_pack packed.
 @group(0) @binding(6) var<storage, read_write> acc: array<atomic<u32>>;
 // The steady sources' cache, part by part: per cell 10 words (to_solid,
-// to_gas, light ×3), 10·n a part; then per part and brick 4 words (came
-// in, went out), written by the pass that traced the part, for the host.
+// to_gas, light ×3), 10·n a part (the last of the four behind the deposits:
+// `part_at`); then per part and brick 4 words (came in, went out), written
+// by the pass that traced the part, for the host.
 @group(0) @binding(7) var<storage, read_write> stc: array<u32>;
-// The brick pool's state (pool.rs's layout: P_* set by the host), when
+// The brick pool's state (pool.rs's layout: U.pool_*), when
 // radiation runs on the state the other phases left on the GPU.
 @group(0) @binding(8) var<storage, read_write> pst: array<u32>;
 
@@ -86,7 +122,7 @@ const ZERO: I = I(0u, 0u);
 const GOLD: I = I(0x7f4a7c15u, 0x9e3779b9u);
 const OPT_CLEAR: u32 = 1u;
 const OPT_OPAQUE: u32 = 2u;
-const CW: u32 = 33u;
+const CW: u32 = 35u;
 const SW: u32 = 24u;
 const PW: u32 = 12u;
 const BW: u32 = 18u;
@@ -119,13 +155,6 @@ const W_SIDEMOON_F: u32 = 50u;
 const W_FACESPLIT: u32 = 58u;
 const W_SKYESPLIT: u32 = 62u;
 const W_EFACE: u32 = 66u;
-// Where in `tab` the cells standing in the grid's for radiation start
-// (bug 88: sleeping pieces' cells, fv-core's `World::radiate_as`): per cell
-// the number of the cell in its place or OCC_NONE, then those cells (CW
-// words each). Settled, they go to `outb` after the per-cell words.
-const W_OCC: u32 = 67u;
-const W_OCC_CELLS: u32 = 68u;
-const OCC_NONE: u32 = 0xffffffffu;
 
 fn t64(o: u32) -> I { return I(tab[o], tab[o + 1u]); }
 fn wc(k: u32) -> I { return t64(2u * k); }
@@ -185,32 +214,48 @@ fn chance(s: ptr<function, I>, p: I) -> bool { return ult(I(nxt(s).y, 0u), p); }
 fn inside(p: vec3<i32>) -> bool {
     return p.x >= 0 && p.y >= 0 && p.z >= 0 && u32(p.x) < U.nx && u32(p.y) < U.ny && u32(p.z) < U.nz;
 }
+// A cell of a sparse box's that it doesn't hold: clear air.
+const NOT_HELD: u32 = 0xffffffffu;
+const TAKE_ONLY: u32 = 0x80000000u;
+// rad::held: the cell's index, by slot.
 fn idx(p: vec3<i32>) -> u32 {
     let x = u32(p.x); let y = u32(p.y); let z = u32(p.z);
-    let b = ((z / 8u) * U.by + y / 8u) * U.bx + x / 8u;
-    return b * 512u + ((z % 8u) * 8u + y % 8u) * 8u + x % 8u;
+    var b = ((z / 8u) * U.by + y / 8u) * U.bx + x / 8u;
+    if (U.sparse != 0u) { b = cells[U.at_held + b]; }
+    return select(b * 512u + ((z % 8u) * 8u + y % 8u) * 8u + x % 8u, NOT_HELD, b == NOT_HELD);
 }
+// Brick number b's place in the full box (NOT_HELD: a hole).
+fn place(b: u32) -> u32 {
+    var d = b;
+    if (U.sparse != 0u) { d = cells[U.at_brick + b]; }
+    return d;
+}
+// Where the cell at index i of the full box lies.
 fn coords(i: u32) -> vec3<i32> {
     let b = i / 512u; let l = i % 512u;
     let o = vec3<u32>(b % U.bx * 8u, b / U.bx % U.by * 8u, b / (U.bx * U.by) * 8u);
     return vec3<i32>(o + vec3<u32>(l % 8u, l / 8u % 8u, l / 64u));
 }
-fn opt_at(i: u32) -> u32 { return scr[3u * U.n + i]; }
+// Cells counted: the slots' and the edge bricks' not held.
+fn nc() -> u32 { return 512u * U.nb; }
+fn opt_at(i: u32) -> u32 { return select(scr[3u * nc() + select(i, 0u, i == NOT_HELD)], OPT_CLEAR, i == NOT_HELD); }
 fn opaque_at(p: vec3<i32>) -> bool { return (opt_at(idx(p)) & OPT_OPAQUE) != 0u; }
 
 struct C {
     sub: u32, solid: array<I, 3>, water: I, gas: array<I, 7>,
-    energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
+    energy: I, solid_energy: I, skin: I, nuclear: I, flame: I, ice: I,
 }
-fn cw(o: u32) -> I { return I(cells[o], cells[o + 1u]); }
+// Where cell i's word f is.
+fn at_cell(i: u32, f: u32) -> u32 { return (i / 512u * CW + f) * 512u + i % 512u; }
+fn cw(o: u32) -> I { return I(cells[o], cells[o + 512u]); }
 fn load(i: u32) -> C {
-    let o = i * CW;
+    let o = at_cell(i, 0u);
     var x: C;
     x.sub = cells[o];
-    for (var j = 0u; j < 3u; j++) { x.solid[j] = cw(o + 1u + 2u * j); }
-    x.water = cw(o + 7u);
-    for (var k = 0u; k < 7u; k++) { x.gas[k] = cw(o + 9u + 2u * k); }
-    x.energy = cw(o + 23u); x.solid_energy = cw(o + 25u); x.skin = cw(o + 27u); x.nuclear = cw(o + 29u); x.flame = cw(o + 31u);
+    for (var j = 0u; j < 3u; j++) { x.solid[j] = cw(o + 512u * (1u + 2u * j)); }
+    x.water = cw(o + 512u * 7u);
+    for (var k = 0u; k < 7u; k++) { x.gas[k] = cw(o + 512u * (9u + 2u * k)); }
+    x.energy = cw(o + 512u * 23u); x.solid_energy = cw(o + 512u * 25u); x.skin = cw(o + 512u * 27u); x.nuclear = cw(o + 512u * 29u); x.flame = cw(o + 512u * 31u); x.ice = cw(o + 512u * 33u);
     return x;
 }
 // A substance's fields that radiation reads; `alb` is band_albedo per band.
@@ -227,11 +272,11 @@ fn subst(id: u32) -> S {
 // ── a cell's derived quantities (cell.rs), as in react.wgsl ──────────────
 fn solid_mass(x: C) -> I { return add(add(x.solid[0], x.solid[1]), x.solid[2]); }
 fn cgas_mass(x: C) -> I { var m = ZERO; for (var k = 0u; k < 7u; k++) { m = add(m, x.gas[k]); } return m; }
-fn has_solid(x: C) -> bool { return gt0(solid_mass(x)) || gt0(x.water); }
-fn open_water(x: C) -> bool { return x.sub == 0u && gt0(x.water); }
+fn has_solid(x: C) -> bool { return gt0(solid_mass(x)) || gt0(x.water) || gt0(x.ice); }
+fn open_water(x: C) -> bool { return x.sub == 0u && (gt0(x.water) || gt0(x.ice)); }
 fn gas_capacity(x: C) -> I { var c = ZERO; for (var k = 0u; k < 7u; k++) { c = add(c, muli(x.gas[k], C_GAS_SH[k])); } return c; }
 fn solid_capacity(x: C, s: S) -> I {
-    return add(add(mul(add(x.solid[0], x.solid[2]), s.sh), muli(x.solid[1], R_CHAR_SH)), muli(x.water, R_WATER_SH));
+    return add(add(mul(add(x.solid[0], x.solid[2]), s.sh), muli(x.solid[1], R_CHAR_SH)), add(muli(x.water, R_WATER_SH), muli(x.ice, R_ICE_SH)));
 }
 fn latent(x: C) -> I { return muli(x.gas[VAP], C_LATENT); }
 fn solid_share(x: C, s: S) -> I {
@@ -255,7 +300,7 @@ fn solid_temperature(x: C, s: S) -> I { let c = sub(solid_capacity(x, s), skin_c
 fn surface_temperature(x: C, s: S) -> I { let c = skin_capacity(x, s); if (!gt0(c)) { return solid_temperature(x, s); } return e_over_c(x.skin, c); }
 fn water_depth_q16(x: C) -> i32 {
     if (!open_water(x)) { return 0; }
-    return i32(mn(div(mul(x.water, i_(65536)), i_(R_WATER_PER_CELL)), i_(65536)).x);
+    return i32(mn(div(mul(add(x.water, x.ice), i_(65536)), i_(R_WATER_PER_CELL)), i_(65536)).x);
 }
 fn k_index(t: I) -> u32 {
     if (isneg(t)) { return 0u; }
@@ -333,17 +378,17 @@ fn tau_of(k: I, t_exit: I) -> I {
 @compute @workgroup_size(64)
 fn rad_optics(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let i = (wg.x + wg.y * nwg.x) * 64u + t;
-    if (i >= U.n) { return; }
+    if (i >= 512u * U.live) { return; }
     let x = load(i); let s = subst(x.sub);
     var f = 0u;
     if (opaque(x, s)) { f = OPT_OPAQUE; }
     else if (iszero(k_solid_of(x, s)) && iszero(k_drop_of(x)) && iszero(x.gas[SOOT]) && !open_water(x)) { f = OPT_CLEAR; }
-    scr[3u * U.n + i] = f;
+    scr[3u * nc() + i] = f;
 }
 
 // Per brick: 1 if every cell in it is clear (rad::optics), after the totals.
-fn clear_at() -> u32 { return 4u * U.n + 3u * U.bricks + 19u; }
-fn clear_brick(i: u32) -> bool { return scr[clear_at() + i / 512u] != 0u; }
+fn clear_at() -> u32 { return 4u * nc() + 3u * U.nb + 19u; }
+fn clear_brick(i: u32) -> bool { return i == NOT_HELD || scr[clear_at() + select(i, 0u, i == NOT_HELD) / 512u] != 0u; }
 var<workgroup> wdirty: atomic<u32>;
 // One workgroup a brick (its cells are 512 in a row).
 @compute @workgroup_size(64)
@@ -351,13 +396,13 @@ fn rad_clear_bricks(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroup
     let b = wg.x + wg.y * nwg.x;
     if (t == 0u) { atomicStore(&wdirty, 0u); }
     workgroupBarrier();
-    if (b < U.bricks) {
+    if (b < U.live) {
         var dirty = 0u;
         for (var k = 0u; k < 8u; k++) { if (opt_at(b * 512u + t * 8u + k) != OPT_CLEAR) { dirty = 1u; } }
         if (dirty != 0u) { atomicOr(&wdirty, 1u); }
     }
     workgroupBarrier();
-    if (t == 0u && b < U.bricks) { scr[clear_at() + b] = select(0u, 1u, atomicLoad(&wdirty) == 0u); }
+    if (t == 0u && b < U.live) { scr[clear_at() + b] = select(0u, 1u, atomicLoad(&wdirty) == 0u); }
 }
 
 // ── directions ───────────────────────────────────────────────────────────
@@ -550,11 +595,12 @@ fn push_split(energy: I, p: vec3<i32>, s: ptr<function, I>) {
     }
 }
 
-// rad::emit for cell i: its packets, and (written) what it sent and kept.
-fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
+// rad::emit for cell i, d in the full box: its packets, and (written) what
+// it sent and kept.
+fn emit_cell(i: u32, d: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
     var faces = 6u;
     if (opq) { faces = exposed(p); }
-    var st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5adu, 0u));
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(d, 0u), I(0x5adu, 0u));
     var glow = array<I, 3>(ZERO, ZERO, ZERO);
     var local_decay = ZERO;
     if (gt0(x.nuclear)) {
@@ -647,10 +693,10 @@ fn surroundings(i: u32, p: vec3<i32>, opq: bool, s: S) {
         let dir = select(-1, 1, f % 2u == 1u);
         let q = p[axis] + dir;
         if (q >= 0 && q < nxy[axis]) { continue; }
-        // rad::Horizon, side by side at R_HZ: the land seen outward.
-        var base = R_HZ + f * U.ny * U.nz;
-        if (f >= 2u) { base = R_HZ + 2u * U.ny * U.nz + (f - 2u) * U.nx * U.nz; }
-        let seen = bitcast<i32>(tab[base + u32(p[1u - axis]) * U.nz + u32(p.z)]);
+        // rad::Horizon, side by side at U.at_sides: the land seen outward.
+        var base = U.at_sides + f * U.ny * U.nz;
+        if (f >= 2u) { base = U.at_sides + 2u * U.ny * U.nz + (f - 2u) * U.nx * U.nz; }
+        let seen = bitcast<i32>(cells[base + u32(p[1u - axis]) * U.nz + u32(p.z)]);
         if (opq) {
             absorbed = add(absorbed, of_f(sub(ONE_F, s.alb[0]), wc(W_EFACE)));
         } else {
@@ -762,20 +808,27 @@ fn side_moon(i: u32, p: vec3<i32>, axis: u32) -> I {
 // rad::steady_part: 2×2 tiles of the four parts on every face of the box.
 fn steady_part(p: vec3<i32>) -> u32 { let q = vec3<u32>(p) & vec3<u32>(1u); return (q.x | (q.y << 1u)) ^ (3u * q.z); }
 
-// rad::radiate's per-cell work: emission, then the steady sources of this pass's part.
+// rad::radiate's per-cell work: emission, then the steady sources of this
+// pass's part. An edge brick not held is clear air: steady sources only.
 fn emit_all(i: u32) {
-    let p = coords(i);
-    let x = load(i); let s = subst(x.sub);
-    let opq = (opt_at(i) & OPT_OPAQUE) != 0u;
     cbrick = i / 512u;
-    if (U.emit != 0u) { emit_cell(i, p, x, s, opq); }
+    let b = place(cbrick);
+    if (b == NOT_HELD) { return; }
+    let d = 512u * b + i % 512u;
+    let p = coords(d);
+    let here = cbrick < U.live;
+    var x: C;
+    if (here) { x = load(i); }
+    let s = subst(x.sub);
+    let opq = here && (opt_at(i) & OPT_OPAQUE) != 0u;
+    if (here && U.emit != 0u) { emit_cell(i, d, p, x, s, opq); }
     if (steady_part(p) != U.part) {
-        if (wr_on) { outb[i * EW + 12u] = 0u; outb[i * EW + 13u] = 0u; }
+        if (here && wr_on) { outb[i * EW + 12u] = 0u; outb[i * EW + 13u] = 0u; }
         return;
     }
     var sky_in = ZERO; var sabs = ZERO;
     if (p.x == 0 || p.y == 0 || p.x == i32(U.nx) - 1 || p.y == i32(U.ny) - 1) {
-        surroundings(i, p, opq, s);
+        surroundings(d, p, opq, s);
         sky_in = add(sur_sent, sur_abs);
         sabs = sur_abs;
     }
@@ -786,14 +839,14 @@ fn emit_all(i: u32) {
         for (var axis = 0u; axis < 2u; axis++) {
             var toward = sd[axis];
             var edge = select(nxy[axis] - 1, 0, toward > 0);
-            if (toward != 0 && p[axis] == edge) { sky_in = add(sky_in, side_sun(i, p, axis)); }
+            if (toward != 0 && p[axis] == edge) { sky_in = add(sky_in, side_sun(d, p, axis)); }
             toward = md[axis];
             edge = select(nxy[axis] - 1, 0, toward > 0);
-            if (gt0(wc(W_MOONUW)) && toward != 0 && p[axis] == edge) { sky_in = add(sky_in, side_moon(i, p, axis)); }
+            if (gt0(wc(W_MOONUW)) && toward != 0 && p[axis] == edge) { sky_in = add(sky_in, side_moon(d, p, axis)); }
         }
     }
     if (wr_on) {
-        outb[i * EW + 12u] = sabs.x; outb[i * EW + 13u] = sabs.y;
+        if (here) { outb[i * EW + 12u] = sabs.x; outb[i * EW + 13u] = sabs.y; }
         add64_at(22u * U.n + 6u * cbrick + 4u, sky_in);
     }
 }
@@ -803,7 +856,7 @@ fn lin(wg: vec3<u32>, nwg: vec3<u32>, t: u32) -> u32 { return (wg.x + wg.y * nwg
 @compute @workgroup_size(64)
 fn rad_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let i = lin(wg, nwg, t);
-    if (i >= U.n) { return; }
+    if (i >= 512u * U.all) { return; }
     wr_on = false;
     cur = array<u32, 3>(0u, 0u, 0u);
     emit_all(i);
@@ -813,9 +866,9 @@ fn rad_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg:
 @compute @workgroup_size(64)
 fn rad_emit(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let i = lin(wg, nwg, t);
-    if (i >= U.n) { return; }
+    if (i >= 512u * U.all) { return; }
     wr_on = true;
-    let bs = 4u * U.n + 3u * (i / 512u);
+    let bs = 4u * nc() + 3u * (i / 512u);
     for (var k = 0u; k < 3u; k++) { cur[k] = scr[bs + k] + scr[3u * i + k]; }
     emit_all(i);
 }
@@ -827,7 +880,7 @@ var<workgroup> wsum: array<vec3<u32>, 64>;
 @compute @workgroup_size(64)
 fn rad_scan_local(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let b = wg.x + wg.y * nwg.x;
-    let live = b < U.bricks;
+    let live = b < U.all;
     var run = vec3<u32>(0u);
     if (live) {
         for (var j = 0u; j < 8u; j++) {
@@ -840,7 +893,7 @@ fn rad_scan_local(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups)
     if (t == 0u) {
         var a = vec3<u32>(0u);
         for (var q = 0u; q < 64u; q++) { let v = wsum[q]; wsum[q] = a; a += v; }
-        if (live) { for (var k = 0u; k < 3u; k++) { scr[4u * U.n + 3u * b + k] = a[k]; } }
+        if (live) { for (var k = 0u; k < 3u; k++) { scr[4u * nc() + 3u * b + k] = a[k]; } }
     }
     workgroupBarrier();
     if (live) {
@@ -856,9 +909,9 @@ fn rad_scan_local(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups)
 // tracing kernels' indirect dispatch sizes.
 @compute @workgroup_size(64)
 fn rad_scan_bricks(@builtin(local_invocation_index) t: u32) {
-    let nb = U.bricks;
+    let nb = U.all;
     let chunk = (nb + 63u) / 64u;
-    let base = 4u * U.n;
+    let base = 4u * nc();
     var run = vec3<u32>(0u);
     for (var j = 0u; j < chunk; j++) {
         let b = t * chunk + j;
@@ -869,7 +922,7 @@ fn rad_scan_bricks(@builtin(local_invocation_index) t: u32) {
     if (t == 0u) {
         var a = vec3<u32>(0u);
         for (var q = 0u; q < 64u; q++) { let v = wsum[q]; wsum[q] = a; a += v; }
-        let tot = base + 3u * nb;
+        let tot = base + 3u * U.nb;
         let caps = vec3<u32>(U.cap_p, U.cap_s, U.cap_b);
         for (var k = 0u; k < 4u; k++) {
             // The fourth: the beams' scatter slots.
@@ -909,6 +962,25 @@ fn absorb(dset: u32, i: u32, e: I, band: u32, solid: bool) {
     if (band == 4u) { dep_add(dset, i, 10u, e); }
 }
 fn escaped(dset: u32, brick: u32, e: I) { add64_at(22u * U.n + 6u * brick + 2u * dset, e); }
+
+// What the host must place, in a list after the scatter pool (longer than it
+// has room for: more room and the tick again, as with the packets). `kind` 0:
+// a packet of this tick's own that left a window by a side or the floor
+// (rad::HandBack); 1: one of them that stopped at the step cap in the cell
+// `at` of a brick not held (rad::Deposits::to_implicit); 2 + the part: a
+// steady source's that did. In no order: the host sorts them.
+fn x_count() -> u32 { return 22u * U.n + 6u * U.nb + 4u; }
+fn push_exit(kind: u32, at: vec3<i32>, dir: vec3<i32>, e: I, what: u32, st: I) {
+    let slot = atomicAdd(&acc[x_count()], 1u);
+    if (slot < U.cap_x) {
+        let o = scat_base() + (U.cap_sc + slot) * PW;
+        pk[o] = bitcast<u32>(at.x); pk[o + 1u] = bitcast<u32>(at.y); pk[o + 2u] = bitcast<u32>(at.z);
+        pk[o + 3u] = bitcast<u32>(dir.x); pk[o + 4u] = bitcast<u32>(dir.y); pk[o + 5u] = bitcast<u32>(dir.z);
+        pk[o + 6u] = e.x; pk[o + 7u] = e.y; pk[o + 8u] = what;
+        pk[o + 9u] = st.x; pk[o + 10u] = st.y; pk[o + 11u] = kind;
+    }
+}
+fn stopped(dset: u32) -> u32 { return select(1u, 2u + U.part, dset == 1u); }
 
 struct Exit { t: I, axis: u32 }
 fn exit_of(cell: vec3<i32>, pos: vec3<i32>, dir: vec3<i32>) -> Exit {
@@ -1009,14 +1081,24 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
         // Still travelling after its longest path: it stops where it is.
         if (inside(q.cell)) {
             let i = idx(q.cell);
-            absorb(dset, i, energy, band, (opt_at(i) & OPT_OPAQUE) != 0u);
+            if (i == NOT_HELD) { push_exit(stopped(dset), q.cell, dir, energy, 0u, st); }
+            else { absorb(dset, i, energy, band, (opt_at(i) & OPT_OPAQUE) != 0u); }
             return false;
         }
         escaped(dset, brick, energy);
         return false;
     }
     let cell = q.cell;
-    if (!inside(cell)) { escaped(dset, brick, energy); return false; }
+    if (!inside(cell)) {
+        escaped(dset, brick, energy);
+        // By a side or the floor, from a window: the valley walks its visible
+        // light on; its infrared is counted on its own.
+        if (U.exits != 0u && dset == 0u && cell.z < i32(U.nz)) {
+            if (band >= 1u && band <= 3u) { push_exit(0u, pos, dir, energy, band | (bounces << 8u) | (kelvin << 16u), st); }
+            else if (band == 0u) { add64_at(x_count() + 1u, energy); }
+        }
+        return false;
+    }
     let i = idx(cell);
     // Ionising light interacts in clear cells too: it never skips a brick.
     let bx = step_box(i, cell, pos, dir, band != 4u && q.n + 1u + BRICK_STEP_MOST <= packet_steps());
@@ -1060,7 +1142,7 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
                 return false;
             }
         } else if (band == 4u) {
-            let mass = div(add(add(solid_mass(c), c.water), cgas_mass(c)), i_(R_VOL));
+            let mass = div(add(add(solid_mass(c), add(c.water, c.ice)), cgas_mass(c)), i_(R_VOL));
             var mu = s.ion;
             if (c.sub == 0u) { mu = i_(60); }
             k = div(muli(div(mul(mu, mass), i_(1000)), ONEQ), i_(10000));
@@ -1127,7 +1209,7 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
     if (inside(next)) { opt_next = opt_at(idx(next)); }
     if (band != 4u && (opt_next & OPT_OPAQUE) != 0u) {
         let j = idx(next);
-        let sj = subst(cells[j * CW]);
+        let sj = subst(cells[at_cell(j, 0u)]);
         if (band >= 1u && band <= 3u) { dep_add(dset, j, 2u + 2u * band, energy); }
         if (bounces < R_BOUNCES && chance(&st, sj.alb[band])) {
             bounces++;
@@ -1158,7 +1240,7 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
 // beam, and every deposit is a commutative integer add. If the pool is
 // full, the packet is only counted: the host sees the count (rad_settle
 // keeps the highest), makes the pool bigger and runs the tick again.
-fn sc_count() -> u32 { return 22u * U.n + 6u * U.bricks; }
+fn sc_count() -> u32 { return 22u * U.n + 6u * U.nb; }
 fn scat_base() -> u32 { return (U.cap_p + U.cap_s) * PW + U.cap_b * BW; }
 const SC_CHUNK: u32 = 8u;
 var<private> sc_at: u32;
@@ -1177,7 +1259,9 @@ fn scatter(brick: u32, s: ptr<function, I>, pos: vec3<i32>, dir: vec3<i32>, band
     pk[o + 9u] = seed.x; pk[o + 10u] = seed.y; pk[o + 11u] = brick;
 }
 
-// rad::trace_beam (the steady sources only).
+// rad::trace_beam (the steady sources only). One loop with one way out, and
+// one long division: with several of each, returns among them, Chromium's
+// software card didn't compile it in a minute and a half.
 fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelvin: u32, seed: I) {
     var pos = pos0; var e = e0; var st = seed;
     var cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
@@ -1185,40 +1269,41 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
     if (inside(cell)) { opt = opt_at(idx(cell)); }
     // As rad.rs trace_beam: a straight beam crosses at most nx + ny + nz cells.
     let beam_steps = max(R_STEPS, U.nx + U.ny + U.nz);
-    for (var n = 0u; n < beam_steps; n++) {
-        if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return; }
-        if (!inside(cell)) { escaped(1u, brick, sum4(e)); return; }
+    var n = 0u;
+    while (n < beam_steps && any4(e) && inside(cell)) {
+        n++;
         let i = idx(cell);
-        let bx = step_box(i, cell, pos, dir, n + 1u + BRICK_STEP_MOST <= beam_steps);
+        let bx = step_box(i, cell, pos, dir, n + BRICK_STEP_MOST <= beam_steps);
         let t_exit = bx.t; let exit_axis = bx.axis;
         if ((opt & OPT_CLEAR) == 0u) {
             let c = load(i); let s = subst(c.sub);
             let ow = open_water(c);
+            let dz = q16mul_t(dir.z, t_exit);
             for (var b = 0u; b < 4u; b++) {
                 if (iszero(e[b])) { continue; }
                 let ks = band_kappa(c, s, b, kelvin);
                 let k = add(add(ks.s, ks.soot), ks.drop);
                 var tau_water = ZERO;
-                if (ow) { tau_water = water_tau(c, b, pos.z - cell.z * ONEQ, q16mul_t(dir.z, t_exit), t_exit); }
-                if (iszero(k) && iszero(tau_water)) { continue; }
+                if (ow) { tau_water = water_tau(c, b, pos.z - cell.z * ONEQ, dz, t_exit); }
                 let tau = sat_add(tau_of(k, t_exit), tau_water);
                 let met = of_f(absorb_p(tau), e[b]);
                 if (!gt0(met)) { continue; }
                 e[b] = sub(e[b], met);
                 if (b >= 1u) { dep_add(1u, i, 2u + 2u * b, met); }
-                let m_water = narrow(wdiv(mulw(met, tau_water), widen(mx(tau, i_(1)))));
-                let m_volume = sub(met, m_water);
-                var m_solid = ZERO; var m_soot = ZERO;
-                if (gt0(k)) {
-                    m_solid = narrow(wdiv(mulw(m_volume, ks.s), widen(k)));
-                    m_soot = narrow(wdiv(mulw(m_volume, ks.soot), widen(k)));
+                // What it met: the water by its share of τ, then of the rest
+                // the solid and the soot by attenuation (none: over 1).
+                var part = array<I, 3>(ZERO, ZERO, ZERO);
+                for (var j = 0u; j < 3u; j++) {
+                    let of_ = select(sub(met, part[0]), met, j == 0u);
+                    let share = select(select(ks.soot, ks.s, j == 1u), tau_water, j == 0u);
+                    part[j] = mul_div(of_, share, mx(select(k, tau, j == 0u), i_(1)));
                 }
-                let m_drop = sub(sub(m_volume, m_solid), m_soot);
-                let r_water = of_f(water_albedo(b), m_water);
-                let r_solid = of_f(s.alb[b], m_solid);
+                let m_drop = sub(sub(sub(met, part[0]), part[1]), part[2]);
+                let r_water = of_f(water_albedo(b), part[0]);
+                let r_solid = of_f(s.alb[b], part[1]);
                 let r_drop = of_f(drop_albedo(b), m_drop);
-                dep_add(1u, i, 2u, add(sub(m_water, r_water), sub(m_solid, r_solid)));
-                dep_add(1u, i, 0u, sub(add(m_soot, m_drop), r_drop));
+                dep_add(1u, i, 2u, add(sub(part[0], r_water), sub(part[1], r_solid)));
+                dep_add(1u, i, 0u, sub(add(part[2], m_drop), r_drop));
                 let at = centre(cell, &st);
                 let d = isotropic(&st);
                 scatter(brick, &st, at, d, b, add(add(r_water, r_solid), r_drop), kelvin);
@@ -1227,42 +1312,42 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
         // Move to the next cell.
         let mv = step_on(pos, dir, cell, bx);
         pos = mv.pos;
-        let next = mv.next;
+        cell = mv.next;
         n += mv.crossed - 1u;
-        let stepd = select(-1, 1, dir[exit_axis] > 0);
-        // An opaque cell ahead takes what is left at its surface.
-        var opt_next = 0u;
-        if (inside(next)) {
-            let j = idx(next);
-            opt_next = opt_at(j);
-            if ((opt_next & OPT_OPAQUE) != 0u) {
-                let sj = subst(cells[j * CW]);
-                var frm = pos;
-                frm[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ, next[exit_axis] * ONEQ - 1, stepd > 0);
-                for (var b = 0u; b < 4u; b++) {
-                    if (iszero(e[b])) { continue; }
-                    if (b >= 1u) { dep_add(1u, j, 2u + 2u * b, e[b]); }
-                    let r = of_f(sj.alb[b], e[b]);
-                    dep_add(1u, j, 2u, sub(e[b], r));
-                    let d = lambert(&st, exit_axis, -stepd);
-                    scatter(brick, &st, frm, d, b, r, kelvin);
-                }
-                return;
+        opt = 0u;
+        if (inside(cell)) { opt = opt_at(idx(cell)); }
+        if ((opt & OPT_OPAQUE) != 0u) {
+            // An opaque cell ahead takes what is left at its surface.
+            let j = idx(cell);
+            let stepd = select(-1, 1, dir[exit_axis] > 0);
+            let sj = subst(cells[at_cell(j, 0u)]);
+            var frm = pos;
+            frm[exit_axis] = select(cell[exit_axis] * ONEQ + ONEQ, cell[exit_axis] * ONEQ - 1, stepd > 0);
+            for (var b = 0u; b < 4u; b++) {
+                if (iszero(e[b])) { continue; }
+                if (b >= 1u) { dep_add(1u, j, 2u + 2u * b, e[b]); }
+                let r = of_f(sj.alb[b], e[b]);
+                dep_add(1u, j, 2u, sub(e[b], r));
+                let d = lambert(&st, exit_axis, -stepd);
+                scatter(brick, &st, frm, d, b, r, kelvin);
+                e[b] = ZERO;
             }
         }
-        cell = next;
-        opt = opt_next;
     }
-    if (inside(cell)) {
-        let i = idx(cell);
-        dep_add(1u, i, select(0u, 2u, (opt_at(i) & OPT_OPAQUE) != 0u), sum4(e));
-        return;
+    // What is left has left the box, or stops where it is after its longest path.
+    if (any4(e)) {
+        let left = sum4(e);
+        if (!inside(cell)) { escaped(1u, brick, left); }
+        else {
+            let i = idx(cell);
+            if (i == NOT_HELD) { push_exit(stopped(1u), cell, dir, left, 0u, st); }
+            else { dep_add(1u, i, select(0u, 2u, (opt_at(i) & OPT_OPAQUE) != 0u), left); }
+        }
     }
-    escaped(1u, brick, sum4(e));
 }
 
 fn pki(o: u32) -> i32 { return bitcast<i32>(pk[o]); }
-fn tot(k: u32) -> u32 { return scr[4u * U.n + 3u * U.bricks + k]; }
+fn tot(k: u32) -> u32 { return scr[4u * nc() + 3u * U.nb + k]; }
 
 fn pk_load(o: u32, dset: u32) -> Pk {
     let mt = pk[o + 8u];
@@ -1271,7 +1356,7 @@ fn pk_load(o: u32, dset: u32) -> Pk {
 }
 // The counters `walk_list` hands out packets with (list 0, 1, 2: the
 // emitted, the steady, the beams' scatters), after the scatter count.
-fn walk_ctr(list: u32) -> u32 { return 22u * U.n + 6u * U.bricks + 1u + list; }
+fn walk_ctr(list: u32) -> u32 { return 22u * U.n + 6u * U.nb + 1u + list; }
 
 // Packets `base` + PW·j, j < `count`, traced by the dispatch's threads:
 // thread j takes packet j, then, if there are more packets than threads,
@@ -1331,11 +1416,36 @@ fn rad_trace_scatter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgrou
 fn accw(o: u32) -> I { return I(atomicLoad(&acc[o]), atomicLoad(&acc[o + 1u])); }
 fn ow(o: u32) -> I { return I(outb[o], outb[o + 1u]); }
 fn put_out(o: u32, v: I) { outb[o] = v.x; outb[o + 1u] = v.y; }
+// Number `j` of cell `i` in part `p` of the steady sources' cache: the last
+// part lies behind the deposits, so that no binding holds much more than
+// another (in one, it was the light's largest by a fifth).
+fn part_at(p: u32, i: u32, j: u32) -> u32 { return select(10u * U.n * p, 22u * U.n + 6u * U.nb + 8u, p == 3u) + 10u * i + 2u * j; }
+fn part_of(p: u32, i: u32, j: u32) -> I {
+    let o = part_at(p, i, j);
+    if (p == 3u) { return accw(o); }
+    return I(stc[o], stc[o + 1u]);
+}
+fn put_part(p: u32, i: u32, j: u32, v: I) {
+    let o = part_at(p, i, j);
+    if (p == 3u) { atomicStore(&acc[o], v.x); atomicStore(&acc[o + 1u], v.y); } else { stc[o] = v.x; stc[o + 1u] = v.y; }
+}
 
 @compute @workgroup_size(64)
 fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let i = lin(wg, nwg, t);
-    if (i >= U.n) { return; }
+    // The beams' scatters this pass, for the host (more than the pool holds:
+    // a bigger pool and the tick again).
+    if (i == 0u) { let m = 4u * nc() + 3u * U.nb + 18u; scr[m] = max(scr[m], atomicLoad(&acc[sc_count()])); }
+    if (i >= 512u * U.all || place(i / 512u) == NOT_HELD) { return; }
+    if (i % 512u == 0u) {
+        // Its brick's edge: came in, went out.
+        let b = i / 512u;
+        let eo = 30u * U.n + 4u * (U.nb * U.part + b);
+        let came = accw(22u * U.n + 6u * b + 4u); let went = accw(22u * U.n + 6u * b + 2u);
+        stc[eo] = came.x; stc[eo + 1u] = came.y; stc[eo + 2u] = went.x; stc[eo + 3u] = went.y;
+    }
+    // (An edge brick not held has no cells to settle.)
+    if (i >= 512u * U.live) { return; }
     var x = load(i); let s = subst(x.sub);
     let d = 12u * i;
     // This pass's part of the steady sources, into the cache.
@@ -1344,26 +1454,14 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
     var st_gas = accw(sd);
     var st_light: array<I, 3>;
     for (var b = 0u; b < 3u; b++) { st_light[b] = accw(sd + 4u + 2u * b); }
-    let o = 10u * U.n * U.part + 10u * i;
-    stc[o] = st_solid.x; stc[o + 1u] = st_solid.y; stc[o + 2u] = st_gas.x; stc[o + 3u] = st_gas.y;
-    for (var b = 0u; b < 3u; b++) { stc[o + 4u + 2u * b] = st_light[b].x; stc[o + 5u + 2u * b] = st_light[b].y; }
-    if (i % 512u == 0u) {
-        // Its brick's edge: came in, went out.
-        let b = i / 512u;
-        let eo = 40u * U.n + 4u * (U.bricks * U.part + b);
-        let came = accw(22u * U.n + 6u * b + 4u); let went = accw(22u * U.n + 6u * b + 2u);
-        stc[eo] = came.x; stc[eo + 1u] = came.y; stc[eo + 2u] = went.x; stc[eo + 3u] = went.y;
-    }
-    // The beams' scatters this pass, for the host (more than the pool holds:
-    // a bigger pool and the tick again).
-    if (i == 0u) { let m = 4u * U.n + 3u * U.bricks + 18u; scr[m] = max(scr[m], atomicLoad(&acc[sc_count()])); }
+    put_part(U.part, i, 0u, st_solid); put_part(U.part, i, 1u, st_gas);
+    for (var b = 0u; b < 3u; b++) { put_part(U.part, i, 2u + b, st_light[b]); }
     if (U.emit == 0u) { return; }
     // And the other parts, as last traced.
     for (var q = 0u; q < 4u; q++) {
         if (q == U.part) { continue; }
-        let o = 10u * U.n * q + 10u * i;
-        st_solid = add(st_solid, I(stc[o], stc[o + 1u])); st_gas = add(st_gas, I(stc[o + 2u], stc[o + 3u]));
-        for (var b = 0u; b < 3u; b++) { st_light[b] = add(st_light[b], I(stc[o + 4u + 2u * b], stc[o + 5u + 2u * b])); }
+        st_solid = add(st_solid, part_of(q, i, 0u)); st_gas = add(st_gas, part_of(q, i, 1u));
+        for (var b = 0u; b < 3u; b++) { st_light[b] = add(st_light[b], part_of(q, i, 2u + b)); }
     }
     let to_solid = add(accw(d + 2u), st_solid);
     let to_gas = add(accw(d), st_gas);
@@ -1383,30 +1481,73 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
         else { x.solid_energy = add(x.solid_energy, into_gas); }
     } else { x.energy = add(x.energy, into_gas); }
     let r = U.n * EW + i * RW;
-    if (U.pool != 0u) {
-        // Into the pool's state; only the light comes back (glow where the
-        // energies were).
-        let l = i % 512u; let sl = tab[P_SLOTS + i / 512u];
-        let so = 2u * P_COPY_WORDS + sl * 14u * 512u + l;
-        let k = tab[tab[2u * W_OCC] + i];
-        if (k != OCC_NONE) {
-            // A sleeping piece's cell stood here: it goes back to the host,
-            // and the grid's own cell keeps its stores, its flame spent.
-            let q = U.n * (EW + RW) + 8u * k;
-            put_out(q, x.energy); put_out(q + 2u, x.solid_energy); put_out(q + 4u, x.skin); put_out(q + 6u, x.nuclear);
-        } else {
-            let hb = U.pool_copy + P_HEAT_BASE;
-            let hv = array<I, 3>(x.energy, x.solid_energy, x.skin);
-            for (var f = 0u; f < 3u; f++) { let o = hb + 2u * ((sl * 3u + f) * 512u + l); pst[o] = hv[f].x; pst[o + 1u] = hv[f].y; }
-            pst[so + 10u * 512u] = x.nuclear.x; pst[so + 11u * 512u] = x.nuclear.y;
-        }
+    let sl = cells[U.at_pool + i / 512u];
+    if (U.pool != 0u && sl < TAKE_ONLY) {
+        // Into the pool's state.
+        let l = i % 512u;
+        let hb = U.pool_copy + U.pool_heat;
+        let hv = array<I, 3>(x.energy, x.solid_energy, x.skin);
+        for (var f = 0u; f < 3u; f++) { let o = hb + 2u * ((sl * 3u + f) * 512u + l); pst[o] = hv[f].x; pst[o + 1u] = hv[f].y; }
+        let so = 2u * U.pool_words + sl * P_SOLID_WORDS * 512u + l;
+        pst[so + 10u * 512u] = x.nuclear.x; pst[so + 11u * 512u] = x.nuclear.y;
         pst[so + 12u * 512u] = 0u; pst[so + 13u * 512u] = 0u;
+    }
+    if (U.pool == 1u) {
+        // Only the light comes back (glow where the energies were).
         for (var b = 0u; b < 3u; b++) { put_out(r + 2u * b, ow(e + 6u + 2u * b)); }
     } else {
         put_out(r, x.energy); put_out(r + 2u, x.solid_energy); put_out(r + 4u, x.skin); put_out(r + 6u, x.nuclear);
     }
     for (var b = 0u; b < 3u; b++) { put_out(r + 8u + 2u * b, add(accw(d + 4u + 2u * b), st_light[b])); }
     put_out(r + 14u, accw(d + 10u));
+}
+
+// ── what the host needs of a window ──────────────────────────────────────
+// A record for each cell the light changed or reached, in the packets' room
+// (they are spent by then), up to the host's other list. Its first word is
+// the cell and, above REC_BITS, a mark for each thing that follows, 64 bits a
+// number: its gas's, its solid's and its skin's energy and its nuclear store,
+// each if it changed; its glow; the light that reached it from this tick's
+// own packets, and its dose; then what each part of the steady sources
+// traced this tick leaves in it. In no order.
+const REC_BITS: u32 = 21u;
+var<private> rec: array<u32, 64>;
+var<private> rec_n: u32;
+fn rec_count() -> u32 { return x_count() + 3u; }
+// `k` numbers to follow, if any of them isn't 0: its mark.
+fn rec_some(v: array<I, 5>, k: u32, mark: u32) -> u32 {
+    var a = 0u;
+    for (var j = 0u; j < k; j++) { let x = v[j]; a |= x.x | x.y; rec[rec_n + 2u * j] = x.x; rec[rec_n + 2u * j + 1u] = x.y; }
+    rec_n += select(0u, 2u * k, a != 0u);
+    return select(0u, mark, a != 0u);
+}
+@compute @workgroup_size(64)
+fn rad_pack(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = lin(wg, nwg, t);
+    if (i >= 512u * U.live || place(i / 512u) == NOT_HELD) { return; }
+    rec_n = 1u;
+    var marks = 0u;
+    for (var f = 0u; f < 4u; f++) {
+        let v = ow(U.n * EW + i * RW + 2u * f);
+        if (!eq(v, cw(at_cell(i, 23u + 2u * f)))) { rec[rec_n] = v.x; rec[rec_n + 1u] = v.y; rec_n += 2u; marks |= 1u << f; }
+    }
+    // Glow, own light, own dose, the four parts.
+    for (var g = 0u; g < 7u; g++) {
+        if (g >= 3u && ((U.parts >> (g - 3u)) & 1u) == 0u) { continue; }
+        let k = select(5u, select(3u, 1u, g == 2u), g < 3u);
+        var v: array<I, 5>;
+        for (var j = 0u; j < k; j++) {
+            if (g == 0u) { v[j] = ow(i * EW + 6u + 2u * j); }
+            else if (g < 3u) { v[j] = accw(12u * i + select(4u, 10u, g == 2u) + 2u * j); }
+            else { v[j] = part_of(g - 3u, i, j); }
+        }
+        marks |= rec_some(v, k, 16u << g);
+    }
+    if (marks == 0u) { return; }
+    rec[0] = i | (marks << REC_BITS);
+    let at = atomicAdd(&acc[rec_count()], rec_n);
+    // (Past its room: only counted, for the host to make more.)
+    if (at + rec_n <= scat_base() + U.cap_sc * PW) { for (var j = 0u; j < rec_n; j++) { pk[at + j] = rec[j]; } }
 }
 
 // ── on the brick pool's state ────────────────────────────────────────────
@@ -1417,29 +1558,25 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
 @compute @workgroup_size(64)
 fn rad_gather(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let i = lin(wg, nwg, t);
-    if (i >= U.n) { return; }
-    let l = i % 512u; let sl = tab[P_SLOTS + i / 512u];
-    let o = i * CW;
-    let so = 2u * P_COPY_WORDS + sl * 14u * 512u + l;
+    if (i >= 512u * U.live) { return; }
+    let from_ = cells_w[U.at_pool + i / 512u];
+    if (from_ == NOT_HELD) { return; }
+    let l = i % 512u; let sl = from_ & ~TAKE_ONLY;
+    let o = (i / 512u * CW) * 512u + l;
+    let so = 2u * U.pool_words + sl * P_SOLID_WORDS * 512u + l;
     cells_w[o] = pst[so] & 0xffu;
-    for (var j = 0u; j < 3u; j++) { cells_w[o + 1u + 2u * j] = pst[so + (2u + 2u * j) * 512u]; cells_w[o + 2u + 2u * j] = pst[so + (3u + 2u * j) * 512u]; }
-    cells_w[o + 7u] = pst[so + 8u * 512u]; cells_w[o + 8u] = pst[so + 9u * 512u];
+    for (var j = 0u; j < 8u; j++) { cells_w[o + 512u * (1u + j)] = pst[so + 512u * (2u + j)]; }
     for (var k = 0u; k < 7u; k++) {
-        if (P_COMPACT != 0u) {
-            cells_w[o + 9u + 2u * k] = pst[U.pool_copy + (sl * 7u + k) * 512u + l]; cells_w[o + 10u + 2u * k] = 0u;
+        let g = o + 512u * (9u + 2u * k);
+        if (U.pool_compact != 0u) {
+            cells_w[g] = pst[U.pool_copy + (sl * 7u + k) * 512u + l]; cells_w[g + 512u] = 0u;
         } else {
-            let g = U.pool_copy + 2u * ((sl * 7u + k) * 512u + l);
-            cells_w[o + 9u + 2u * k] = pst[g]; cells_w[o + 10u + 2u * k] = pst[g + 1u];
+            let q = U.pool_copy + 2u * ((sl * 7u + k) * 512u + l);
+            cells_w[g] = pst[q]; cells_w[g + 512u] = pst[q + 1u];
         }
     }
-    let hb = U.pool_copy + P_HEAT_BASE;
-    for (var f = 0u; f < 3u; f++) { let h = hb + 2u * ((sl * 3u + f) * 512u + l); cells_w[o + 23u + 2u * f] = pst[h]; cells_w[o + 24u + 2u * f] = pst[h + 1u]; }
-    cells_w[o + 29u] = pst[so + 10u * 512u]; cells_w[o + 30u] = pst[so + 11u * 512u];
-    cells_w[o + 31u] = pst[so + 12u * 512u]; cells_w[o + 32u] = pst[so + 13u * 512u];
-    // A sleeping piece's cell in this one's place (bug 88).
-    let k = tab[tab[2u * W_OCC] + i];
-    if (k != OCC_NONE) {
-        let src = tab[2u * W_OCC_CELLS] + k * CW;
-        for (var j = 0u; j < CW; j++) { cells_w[o + j] = tab[src + j]; }
-    }
+    let hb = U.pool_copy + U.pool_heat;
+    for (var f = 0u; f < 3u; f++) { let h = hb + 2u * ((sl * 3u + f) * 512u + l); cells_w[o + 512u * (23u + 2u * f)] = pst[h]; cells_w[o + 512u * (24u + 2u * f)] = pst[h + 1u]; }
+    // (Nuclear, flame, ice.)
+    for (var j = 0u; j < 6u; j++) { cells_w[o + 512u * (29u + j)] = pst[so + 512u * (10u + j)]; }
 }

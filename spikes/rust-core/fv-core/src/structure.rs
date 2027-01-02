@@ -333,7 +333,7 @@ pub fn settle_full(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
                 p[2] > 0 && ((solid(p[0], p[1], p[2] - 1) && held[at([p[0], p[1], p[2] - 1])]
                     && !crushed[at([p[0], p[1], p[2] - 1])]) || rests_on_body([p[0], p[1], p[2] - 1]))
             }).collect();
-            let massed: Vec<([usize; 3], i64)> = group.iter().map(|p| { let c = w.get(p[0], p[1], p[2]); (*p, c.solid_mass().0 + c.water.0) }).collect();
+            let massed: Vec<([usize; 3], i64)> = group.iter().map(|p| { let c = w.get(p[0], p[1], p[2]); (*p, c.solid_mass().0 + c.water.0 + c.ice.0) }).collect();
             // (Its centre of mass over the convex hull of what it rests on:
             // see [`overhang`].)
             let balanced = !rests.is_empty() && overhang(&massed, &rests).is_none();
@@ -475,7 +475,7 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     // Gravity on each cell, N (downward).
     let weight: Vec<f64> = cells.iter().map(|p| {
         let c = w.get(p[0], p[1], p[2]);
-        let own = (c.solid_mass().0 + c.water.0) as f64 * 1e-9 * G;
+        let own = (c.solid_mass().0 + c.water.0 + c.ice.0) as f64 * 1e-9 * G;
         // A body standing on it (`World::body_loads`, µN): weight only.
         match w.body_loads.get(p) { Some(&f) if f != 0 => own + f as f64 * 1e-6, _ => own }
     }).collect();
@@ -830,7 +830,7 @@ pub fn props_carry(w: &World, props: &[[usize; 3]], past: i128, h: i128, ground:
     let mut carried: i128 = 0;
     for c in columns {
         let top = props.iter().filter(|p| [p[0], p[1]] == c).map(|p| p[2]).max().unwrap();
-        let mass = |z: usize| { let q = w.get(c[0], c[1], z); (q.solid_mass().0 + q.water.0) as i128 };
+        let mass = |z: usize| { let q = w.get(c[0], c[1], z); (q.solid_mass().0 + q.water.0 + q.ice.0) as i128 };
         // Up from the prop through its bonds: the mass above it in its column.
         let mut m = 0i128;
         let mut z = top;

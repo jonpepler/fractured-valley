@@ -9,7 +9,8 @@
 //! - when it comes to rest, its remaining motion becomes heat too;
 //! - the space a piece leaves fills with air from the surroundings (counted
 //!   as crossing the edge), and the air a landing piece displaces goes into
-//!   its own pores, from where pressure pushes it out.
+//!   its own pores as far as they hold it, and the rest into the open space
+//!   round it, shared by the room there (`displace_air`).
 //!
 //! A piece that tips off its support pivots on its real contact edge, so a
 //! post burnt through at its foot leans and falls, rather than snapping
@@ -18,7 +19,7 @@
 use crate::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
 use crate::ledger::Books;
 use crate::scene::natural_bonds;
-use crate::substance::{CELL_MM, CELL_VOLUME_ML, FACE_MM2, GRASS, KINDLING, LEAVES, NONE, WATER_PER_CELL, WOOD};
+use crate::substance::{CELL_MM, CELL_VOLUME_ML, FACE_MM2, GASES, GRASS, KINDLING, LEAVES, NONE, WATER_PER_CELL, WOOD};
 use crate::units::*;
 use crate::world::{Tally, World};
 use rapier3d::prelude::*;
@@ -109,6 +110,12 @@ const DOMINANT_RATIO: f32 = 4.0;
 /// physics before it is moved back out (see `step`): what Rapier itself leaves alone, at
 /// any size of cell.
 const PUSH_UM: i64 = 5_000;
+/// How far off a point where two things meet may be and still bear, m (see `Bearing`): as far as a
+/// piece may lie in the ground before `push_out` raises it, so it touches before that.
+const BEARS_M: f32 = PUSH_UM as f32 * 1e-6;
+/// How often `push_out` raises a piece out of what it lies in before the solver is given only
+/// points that bear for it \[U\]. (A fall ends with two or three.)
+const SINKS: u32 = 4;
 /// The same into a sleeping piece: the most one may fall asleep in another (the lead's
 /// bound, 13 Dec 2026). Not `PUSH_UM`: Rapier leaves two things 5 mm into each other and
 /// comes down to that from above, so in any pile that would push every tick and use up
@@ -137,8 +144,8 @@ const APART_EVERY: u64 = 4;
 /// And how far each may go, cells: as far round it as `settle` looks for other pieces, and few
 /// enough that the air it puts out of its place stays within what the levels take note of.
 const APART_REACH: usize = 3;
-/// And how far that air may go, cells: one more than other air (`DISPLACE_REACH`) \[U\].
-const APART_AIR: usize = DISPLACE_REACH + 1;
+/// And how far that air may go, cells \[U\].
+const APART_AIR: usize = 5;
 // (From a leaf's place to where its air ends up it is a brick at the most: air let into a coarse
 // brick further off than the next isn't noted, `Levels::note_air`, and would be lost.)
 const _: () = assert!(APART_REACH + APART_AIR <= crate::world::B);
@@ -919,15 +926,11 @@ impl Bodies {
         let by_sub = ();
         let mut mass = 0f32;
         for p in cells {
-            let c = *w.get(p[0], p[1], p[2]);
+            let c = lift_out(w, *p, tally);
             let off = [(p[0] - min_x) as i32, (p[1] - min_y) as i32, (p[2] - min_z) as i32];
-            let m = (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
+            let m = (c.solid_mass().0 + c.water.0 + c.ice.0) as f32 * 1e-9;
             mass += m;
             parts.push((off, c));
-            // The space it leaves fills with air from the surroundings.
-            w.set(p[0], p[1], p[2], w.outside_air);
-            tally.energy_in += w.outside_air.thermal().0;
-            for k in 0..tally.gas_in.len() { tally.gas_in[k] += w.outside_air.gas[k].0 }
         }
         // Resting on the ground (a cell of it right over an opaque ground
         // cell, not unheld), it starts `SINK` down into it: flush, Rapier
@@ -966,7 +969,7 @@ impl Bodies {
         for (off, c) in parts {
             let e = by_sub.entry(c.substance).or_insert((Vec::new(), 0.0));
             e.0.push(IVector::new(off[0], off[1], off[2]));
-            e.1 += (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
+            e.1 += (c.solid_mass().0 + c.water.0 + c.ice.0) as f32 * 1e-9;
         }
         let ext = [0usize, 1, 2].map(|a| parts.iter().map(|(o, _)| o[a]).max().unwrap() as f32 + 1.0);
         let size = Vector::new(CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M);
@@ -1043,7 +1046,18 @@ impl Bodies {
     /// amount ([`crate::world::impossible`], the test grid cells get): its
     /// piece's id and its offset in the piece, and the cell.
     pub fn first_impossible(&self, subs: &[crate::substance::Substance]) -> Option<(u64, [i32; 3], Cell)> {
-        self.first_where(|c| crate::world::impossible(c, subs))
+        self.first_where(|c| crate::world::impossible(c, subs) || crate::world::wrong_phase(c, subs))
+    }
+
+    /// [`Bodies::first_impossible`], but for ice a hot thing beside it may warm
+    /// for a tick ([`World::wrong_phase_at`], where each cell lies).
+    pub fn first_impossible_in(&self, w: &World) -> Option<(u64, [i32; 3], Cell)> {
+        let bad = |c: &Cell| crate::world::impossible(c, &w.subs) || crate::world::wrong_phase(c, &w.subs);
+        self.pieces.iter().find_map(|p| {
+            if !p.cells.iter().any(|(_, c)| bad(c)) { return None }
+            let at = cells_at(w, self.physics.bodies[p.handle].position(), &p.cells);
+            p.cells.iter().zip(at).find(|((_, c), (q, _))| crate::world::impossible(c, &w.subs) || w.wrong_phase_at(*q, c)).map(|((o, c), _)| (p.id, *o, *c))
+        })
     }
 
     /// The first cell of a piece that is `bad`, as [`Bodies::first_impossible`].
@@ -1108,7 +1122,7 @@ impl Bodies {
     /// with its own. What gravity has done and its motion are shared by mass; each cell keeps its
     /// heat. Neither is in `pieces`, nor asleep.
     fn split(&mut self, p: Piece, pose: &Pose, out: &dyn Fn(usize) -> bool, own: u64) -> (Piece, Piece) {
-        let kg = |c: &[([i32; 3], Cell)]| c.iter().map(|(_, c)| (c.solid_mass().0 + c.water.0) as f32 * 1e-9).sum::<f32>();
+        let kg = |c: &[([i32; 3], Cell)]| c.iter().map(|(_, c)| (c.solid_mass().0 + c.water.0 + c.ice.0) as f32 * 1e-9).sum::<f32>();
         let z = |c: &[([i32; 3], Cell)]| piece_com(pose, c)[2] as f32 * 1e-6;
         let (a, b): (Vec<_>, Vec<_>) = p.cells.iter().cloned().enumerate().partition(|(k, _)| out(*k));
         let [a, b] = [a, b].map(|v| v.into_iter().map(|c| c.1).collect::<Vec<_>>());
@@ -1378,12 +1392,9 @@ impl Bodies {
         let mut parts = Vec::with_capacity(rest.map.len());
         let mut mass = 0f32;
         for (q, off) in &rest.map {
-            let c = *w.get(q[0], q[1], q[2]);
-            mass += (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
+            let c = lift_out(w, *q, tally);
+            mass += (c.solid_mass().0 + c.water.0 + c.ice.0) as f32 * 1e-9;
             parts.push((*off, c));
-            w.set(q[0], q[1], q[2], w.outside_air);
-            tally.energy_in += w.outside_air.thermal().0;
-            for k in 0..tally.gas_in.len() { tally.gas_in[k] += w.outside_air.gas[k].0 }
         }
         let pose = rest.pose();
         if let Some(t) = self.settled_at.get(cells) { self.restore_delay_max = self.restore_delay_max.max(w.tick - t) }
@@ -1711,11 +1722,26 @@ impl Bodies {
             false
         };
         let litter = |w: &World, q: [i64; 3]| { let c = get(w, q); soft(&c) && (c.substance == GRASS || !hangs(w, q)) };
+        // Where it can go from where it lies: through anything that lets air through, as its fall
+        // went, but no wall (`reached`: as many steps as the search below may take it).
+        let mut reached: std::collections::BTreeSet<[i64; 3]> = at.iter().map(|a| a.map(|v| v.floor() as i64)).collect();
+        let mut front: Vec<[i64; 3]> = reached.iter().copied().collect();
+        for _ in 0..6 {
+            let mut next = Vec::new();
+            for f in &front { for o in [[0i64, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1]] {
+                let r = [f[0] + o[0], f[1] + o[1], f[2] + o[2]];
+                if w.inside(r[0], r[1], r[2]) && !get(w, r).opaque(&w.subs) && reached.insert(r) { next.push(r) }
+            } }
+            front = next;
+        }
         let mut best: Option<(i64, [i64; 3])> = None;
-        for dz in -1..=1 { for dy in 0..=1 { for dx in 0..=1 {
+        // (As far as `settle` looks for room for a hot piece. Looking only on from the cell it lies in,
+        // and not back, it missed the one side with room beside a living stem: bug 93.)
+        for dz in -2..=2 { for dy in -1..=2 { for dx in -1..=2 {
             let d = [d0[0] + dx, d0[1] + dy, d0[2] + dz];
             let to: Vec<[i64; 3]> = block.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2] + d[2]]).collect();
             if !to.iter().all(|q| w.inside(q[0], q[1], q[2]) && !occupied.contains(q) && (bare(&get(w, *q)) || litter(w, *q))) { continue }
+            if !to.iter().all(|q| reached.contains(q)) { continue }
             // (On something, as `settle` will have it.)
             if !to.iter().any(|q| { let u = [q[0], q[1], q[2] - 1]; !to.contains(&u) && (q[2] == 0 || !bare(&get(w, u))) }) { continue }
             let far: f32 = to.iter().zip(at).map(|(q, a)| (0..3).map(|i| (q[i] as f32 + 0.5 - a[i]).powi(2)).sum::<f32>()).sum();
@@ -1738,7 +1764,7 @@ impl Bodies {
                     // (On something: a lone tuft with nothing over or under it would hang there.)
                     let u = [r[0], r[1], r[2] - 1];
                     let on = r[2] == 0 || to.contains(&u) || used.contains(&u) || !bare(&get(w, u));
-                    if bare(&c) && c.water.0 == 0 && on && w.try_idx(r[0] as usize, r[1] as usize, r[2] as usize).is_some() && !to.contains(&r) && !occupied.contains(&r) && used.insert(r) { goes = Some(r); break 'far }
+                    if bare(&c) && c.water.0 == 0 && c.ice.0 == 0 && on && w.try_idx(r[0] as usize, r[1] as usize, r[2] as usize).is_some() && !to.contains(&r) && !occupied.contains(&r) && used.insert(r) { goes = Some(r); break 'far }
                     next.push(r);
                 }}
                 front = next;
@@ -1750,7 +1776,7 @@ impl Bodies {
         for (q, r) in moves {
             let (mut a, b) = (get(w, q), get(w, r));
             (a.bonds, a.living) = (0, false);
-            let work = ((a.solid_mass().0 + a.water.0) as f64 * 1e-9 * G as f64 * (r[2] - q[2]) as f64 * CELL_M as f64 * 1e6).round() as i64;
+            let work = ((a.solid_mass().0 + a.water.0 + a.ice.0) as f64 * 1e-9 * G as f64 * (r[2] - q[2]) as f64 * CELL_M as f64 * 1e6).round() as i64;
             books.gravity_work -= work as i128;
             heat_cells(&mut p.cells, -work);
             w.set(q[0] as usize, q[1] as usize, q[2] as usize, b);
@@ -1981,7 +2007,7 @@ impl Bodies {
     fn solver_step(&mut self) {
         let look = |b: &rapier3d::dynamics::RigidBody| (b.kinetic_energy(), b.center_of_mass());
         let was: Vec<Option<(f32, Vector)>> = self.pieces.iter().map(|p| p.asleep.is_none().then(|| look(&self.physics.bodies[p.handle]))).collect();
-        self.physics.step();
+        self.physics.step_with_events(&Bearing, &());
         // Which touch: each piece's group goes by its first piece.
         let mut group: Vec<usize> = (0..self.pieces.len()).collect();
         fn first(g: &[usize], mut i: usize) -> usize { while g[i] != i { i = g[i] } i }
@@ -2120,6 +2146,14 @@ impl Bodies {
         // (`raised`: moved since they were last booked, and then by `push_out`.)
         let height = |b: &Self, p: &Piece| gravity_to(p, b.physics.bodies[p.handle].center_of_mass().z);
         self.raised += self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| p.gravity_work - height(self, p)).sum::<i64>();
+        // One that has sunk and been raised over and over since it was let go, or last woke, is held
+        // up at a point that bears nothing: from now on at those that bear (`Bearing`).
+        for p in self.pieces.iter().filter(|p| p.asleep.is_none()) {
+            let hooks = if p.pushes >= SINKS { ActiveHooks::MODIFY_SOLVER_CONTACTS } else { ActiveHooks::empty() };
+            for c in self.physics.bodies[p.handle].colliders() {
+                if self.physics.colliders[*c].active_hooks() != hooks { self.physics.colliders[*c].set_active_hooks(hooks) }
+            }
+        }
         for _ in 0..SUBSTEPS { self.solver_step() }
         let solved: i64 = self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| height(self, p)).sum();
         { let mut lying = self.lying(w); for i in 0..self.pieces.len() { self.push_out(w, i, &mut lying) } }
@@ -2427,7 +2461,7 @@ impl Bodies {
         let mut mass = 0i128;
         for (_, c) in &p.cells {
             energy += (c.thermal().0 + c.chemical(&w.subs).0 + c.nuclear.0) as i128;
-            mass += (c.solid_mass().0 + c.water.0 + c.gas_mass().0) as i128;
+            mass += (c.solid_mass().0 + c.water.0 + c.ice.0 + c.gas_mass().0) as i128;
         }
         books.edge_matter_energy += energy;
         books.edge_matter_mass += mass;
@@ -2618,7 +2652,7 @@ impl Bodies {
         if let Some((_, to)) = &self.shedding {
             (plan, over, apart) = (to.clone(), false, true);
         } else if over && !near_moving && p.heated && burns && soft {
-            let dry = |q: [i64; 3]| free(q) && w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|i| w.cells[i].water.0 == 0);
+            let dry = |q: [i64; 3]| free(q) && w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|i| w.cells[i].water.0 == 0 && w.cells[i].ice.0 == 0);
             let leafy = |q: [i64; 3]| { let s = w.get(q[0] as usize, q[1] as usize, q[2] as usize).substance; s == GRASS || s == LEAVES };
             let to = come_apart(&at, dims, &dry, &solid_at, &leafy);
             if to.len() == p.cells.len() {
@@ -2688,7 +2722,7 @@ impl Bodies {
         if !placed.iter().any(|(q, _)| q[2] == 0 || (!spots_all.contains(&[q[0], q[1], q[2] - 1]) && (solid_at([q[0] as i64, q[1] as i64, q[2] as i64 - 1]) || others.contains(&[q[0] as i64, q[1] as i64, q[2] as i64 - 1])))) {
             // (Leaves alight fall instead.)
             if p.heated && burns && soft {
-                let dry = |q: [i64; 3]| free(q) && w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|i| w.cells[i].water.0 == 0);
+                let dry = |q: [i64; 3]| free(q) && w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|i| w.cells[i].water.0 == 0 && w.cells[i].ice.0 == 0);
                 p = match self.no_place(w, books, p, &pose, &at, &dry) { Ok(back) => return back, Err(p) => p };
             }
             return Some(self.unfit_or_wake(w, books, p, &pose));
@@ -2726,7 +2760,7 @@ impl Bodies {
         if let Some(rest) = self.shedding.as_ref().and_then(|s| self.pieces.iter().find(|o| o.id == s.0)) {
             for q in &rest.asleep.as_ref().expect("the rest lies there").map { if !spots_now.contains(q) { taken.remove(q); } }
         }
-        let Some((moves, gas_moves)) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now, apart) else { return Some(self.unfit_or_wake(w, books, p, &pose)) };
+        let Some((moves, air_moves)) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now, if apart { APART_AIR } else { AIR_REACH }) else { return Some(self.unfit_or_wake(w, books, p, &pose)) };
         // Counted only once the piece really goes into the grid here.
         if over { self.forced += 1 }
         if apart { self.came_apart += 1 }
@@ -2744,7 +2778,7 @@ impl Bodies {
         let mut m_total = 0f64;
         let mut mz = 0f64;
         for (q, c) in &placed {
-            let m = (c.solid_mass().0 + c.water.0) as f64 * 1e-9;
+            let m = (c.solid_mass().0 + c.water.0 + c.ice.0) as f64 * 1e-9;
             m_total += m;
             mz += m * (q[2] as f64 + 0.5) * CELL_M as f64;
         }
@@ -2761,13 +2795,17 @@ impl Bodies {
             // (with their heat).
             let there = *w.get(q[0], q[1], q[2]);
             // What is displaced takes its share of the water's heat (an open
-            // water cell's water keeps it in `solid_energy` and `skin`); the
-            // last cell it goes to takes the remainder, so it sums exactly.
+            // water cell's water keeps it in `solid_energy` and `skin`, by
+            // heat capacity with any ice there); the last cell it goes to
+            // takes the remainder, so it sums exactly.
             let out: i64 = moves[k].iter().map(|d| d.1).sum();
             let (mut se_out, mut sk_out) = (0i64, 0i64);
             if out > 0 {
-                se_out = (there.solid_energy.0 as i128 * out as i128 / there.water.0 as i128) as i64;
-                sk_out = (there.skin.0 as i128 * out as i128 / there.water.0 as i128) as i64;
+                use crate::substance::{ICE_SPECIFIC_HEAT, WATER_SPECIFIC_HEAT};
+                let part = out as i128 * WATER_SPECIFIC_HEAT.0 as i128;
+                let of = there.water.0 as i128 * WATER_SPECIFIC_HEAT.0 as i128 + there.ice.0 as i128 * ICE_SPECIFIC_HEAT.0 as i128;
+                se_out = (there.solid_energy.0 as i128 * part / of) as i64;
+                sk_out = (there.skin.0 as i128 * part / of) as i64;
                 let (mut se_left, mut sk_left, mut m_left) = (se_out, sk_out, out);
                 for (i, (r, m)) in moves[k].iter().enumerate() {
                     let (se, sk) = if i + 1 == moves[k].len() { (se_left, sk_left) } else {
@@ -2783,13 +2821,18 @@ impl Bodies {
             }
             for g in 0..c.gas.len() { c.gas[g] += there.gas[g] }
             c.water.0 += there.water.0 - out;
+            // Ice there goes into the pores too (`displace` found it room).
+            // (Its chemical energy rounds down in each cell: the odd µJ is heat.)
+            let chem = |ice: Mass| crate::substance::ice_chemical(ice).0;
+            let odd = chem(c.ice) + chem(there.ice) - chem(c.ice + there.ice);
+            c.ice += there.ice;
             c.energy += there.energy;
             // The water it took in joins its surface and core as their
             // capacities share it (`Cell::skin_capacity`: a fixed share of
             // the solid's, water and all), at the water's own temperature.
             // (All into the core, a tuft landing in a pool had a core near
             // 7 000 °C and a surface near no heat at all: WO31 bug 27.)
-            let e_in = (there.solid_energy.0 - se_out) as i128 + (there.skin.0 - sk_out) as i128;
+            let e_in = (there.solid_energy.0 - se_out) as i128 + (there.skin.0 - sk_out) as i128 + odd as i128;
             let (cs, cc) = (c.skin_capacity(&w.subs).0.max(0) as i128, c.core_capacity(&w.subs).0.max(0) as i128);
             let to_skin = if cs + cc > 0 { (e_in * cs / (cs + cc)) as i64 } else { 0 };
             c.skin.0 += to_skin;
@@ -2798,35 +2841,35 @@ impl Bodies {
             c.flame += there.flame;
             c.bonds = 0;
             c.living = false; // torn from its plant
+            // (What it took in freezes in a cold piece's pores, or thaws its ice.)
+            crate::chem::freeze_and_melt(&mut c, &w.subs);
             w.set(q[0], q[1], q[2], c);
             self.batch_cells.insert(*q);
         }
-        // The air the water squeezed moves on with its heat: each of its
-        // gases and its energy in proportion, the last cell taking the
-        // remainder, so it sums exactly.
-        for (r, to) in &gas_moves {
-            let src = *w.get(r[0], r[1], r[2]);
-            let (m, e) = (src.gas_mass().0 as i128, to.iter().map(|t| t.1).sum::<i64>() as i128);
-            if m == 0 || e == 0 { continue }
-            let out_g: Vec<i64> = src.gas.iter().map(|g| (g.0 as i128 * e / m) as i64).collect();
-            let out_e = (src.energy.0 as i128 * e / m) as i64;
-            let (mut left_g, mut left_e) = (out_g.clone(), out_e);
-            for (i, (t, share)) in to.iter().enumerate() {
-                let last = i + 1 == to.len();
-                let d = w.get_mut(t[0], t[1], t[2]);
-                for k in 0..left_g.len() {
-                    let v = if last { left_g[k] } else { (out_g[k] as i128 * *share as i128 / e) as i64 };
-                    d.gas[k].0 += v;
-                    left_g[k] -= v;
-                }
-                let v = if last { left_e } else { (out_e as i128 * *share as i128 / e) as i64 };
-                d.energy.0 += v;
-                left_e -= v;
+        // The air put out of its place moves on with its heat: from each cell it leaves, each of
+        // its gases and its energy in proportion, together, and shared out as `displace_air`
+        // found, the last cell taking the remainder, so it sums exactly.
+        for m in &air_moves {
+            let (mut gas, mut heat) = ([0i64; GASES], 0i64);
+            for (q, out) in &m.from {
+                let s = w.get_mut(q[0], q[1], q[2]);
+                let (all, out) = (s.gas_mass().0 as i128, *out as i128);
+                for k in 0..GASES { let v = (s.gas[k].0 as i128 * out / all) as i64; s.gas[k].0 -= v; gas[k] += v }
+                let v = (s.energy.0 as i128 * out / all) as i64;
+                s.energy.0 -= v;
+                heat += v;
             }
-            let s = w.get_mut(r[0], r[1], r[2]);
-            for k in 0..out_g.len() { s.gas[k].0 -= out_g[k] }
-            s.energy.0 -= out_e;
-            self.gas_displaced += out_g.iter().sum::<i64>();
+            self.gas_displaced += gas.iter().sum::<i64>();
+            let total: i128 = m.to.iter().map(|t| t.1 as i128).sum();
+            let (all_gas, all_heat) = (gas, heat);
+            for (i, (t, share)) in m.to.iter().enumerate() {
+                let part = |all: i64, left: i64| if i + 1 == m.to.len() { left } else { (all as i128 * *share as i128 / total) as i64 };
+                let d = w.get_mut(t[0], t[1], t[2]);
+                for k in 0..GASES { let v = part(all_gas[k], gas[k]); d.gas[k].0 += v; gas[k] -= v }
+                let v = part(all_heat, heat);
+                d.energy.0 += v;
+                heat -= v;
+            }
         }
         // Cells of the piece that lie next to each other stay joined.
         let spots: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
@@ -2913,6 +2956,31 @@ fn rebook_gravity(p: &mut Piece, z: f32, books: &mut Books) {
     p.gravity_work = gw;
 }
 
+/// Lifts the cell at `q` out of the grid into a piece: its solid and water, with the air shut in
+/// its pores. The space it leaves fills with air from the surroundings.
+///
+/// Air that blows through a cell (grass, leaves, twigs: `Cell::permeable`) isn't the piece's: it
+/// stays where it is, whatever gas and heat it holds, and only the room the solid and water leave
+/// fills from outside. (Such a cell used to take its litre of air along, and bring it down with
+/// it: bug 28.)
+fn lift_out(w: &mut World, q: [usize; 3], tally: &mut Tally) -> Cell {
+    let mut c = *w.get(q[0], q[1], q[2]);
+    let (mut left, mut ml) = (Cell::default(), CELL_VOLUME_ML);
+    if c.permeable(&w.subs) {
+        ml -= c.gas_volume_ml(&w.subs);
+        left = Cell { gas: c.gas, energy: c.energy, flame: c.flame, lit: c.lit, ..left };
+        (c.gas, c.energy, c.flame) = ([Mass::ZERO; GASES], Energy::ZERO, Energy::ZERO);
+    }
+    let part = |v: i64| (v as i128 * ml as i128 / CELL_VOLUME_ML as i128) as i64;
+    let outside = w.outside_air;
+    for k in 0..GASES { let v = part(outside.gas[k].0); left.gas[k].0 += v; tally.gas_in[k] += v }
+    let v = part(outside.energy.0);
+    left.energy.0 += v;
+    tally.energy_in += v;
+    w.set(q[0], q[1], q[2], left);
+    c
+}
+
 /// Add (or, rarely, take) heat across a piece's cells by mass, exactly: the
 /// last cell with mass takes the remainder. A piece with no mass at all gets
 /// it in its gas.
@@ -2922,7 +2990,7 @@ fn heat_cells(cells: &mut [([i32; 3], Cell)], energy: i64) {
     // they warm (or cool) alike. Not into a cell with none: an air cell in
     // a falling tree took an equal share as solid heat it can't hold, and
     // went to −0.28 J (WO31 bug 17). A piece with no solid at all: its air.
-    let mass = |c: &Cell| (c.solid_mass().0 + c.water.0).max(0) as i128;
+    let mass = |c: &Cell| (c.solid_mass().0 + c.water.0 + c.ice.0).max(0) as i128;
     let total: i128 = cells.iter().map(|(_, c)| mass(c)).sum();
     if total == 0 {
         let n = cells.len() as i64;
@@ -2949,149 +3017,322 @@ fn cells_at(w: &World, pose: &Pose, cells: &[([i32; 3], Cell)]) -> Vec<([usize; 
     cells.iter().map(|(off, c)| {
         let at = *pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M);
         let q = [(at.x / CELL_M).floor().max(0.0) as usize, (at.y / CELL_M).floor().max(0.0) as usize, (at.z / CELL_M).floor().max(0.0) as usize];
-        ([q[0].min(w.nx - 1), q[1].min(w.ny - 1), q[2].min(w.nz - 1)], c.solid_mass().0 + c.water.0)
+        ([q[0].min(w.nx - 1), q[1].min(w.ny - 1), q[2].min(w.nz - 1)], c.solid_mass().0 + c.water.0 + c.ice.0)
     }).collect()
 }
 
 /// How far (in steps from cell to open cell) water a settling piece
 /// displaces may go.
 const DISPLACE_REACH: usize = 4;
+/// And the air, cells: as far as it may be from where a cell of the piece was at the start of the
+/// step (`settle` puts a hot one up to two cells off, and each of its cells up to one further) and
+/// still be air the levels take note of (`Levels::note_air`: a brick) \[U\].
+const AIR_REACH: usize = crate::world::B - 3;
+/// How far past the open air's density displaced air presses the cells it goes into, while
+/// there is room for it in reach: a tenth more \[U\]. (Sound would spread it over 17 m in a tick.)
+const AIR_PRESSED_PERMILLE: i128 = 1_100;
+
+/// How much of the water where a cell settles its pores take in: what they have room for. None
+/// if with it the cell would still be past water's critical point, where nothing is liquid: steam
+/// comes off its face, and keeps the water out (a stone at 900 °C landed in a river, its pores
+/// filled, and the 10 g were liquid at the stone's own heat, 881 °C, till the next tick's boiling:
+/// bug 108). Below that the water is shut in under its steam, and boils as fast as that leaves.
+///
+/// Ice there doesn't make way: it goes into the pores first, and the water into what room is
+/// left. None if it can't go in, for want of room or because it would be past the critical point
+/// there: the piece then lies on it till it melts.
+fn soaks_up(c: &Cell, there: &Cell, subs: &[crate::substance::Substance]) -> Option<i64> {
+    use crate::substance::{ICE_SPECIFIC_HEAT, WATER_SPECIFIC_HEAT};
+    let room = c.water_capacity(subs).0 - c.water.0 - c.ice.0 - there.ice.0;
+    if there.ice.0 > 0 && room < 0 { return None }
+    let m = room.clamp(0, there.water.0);
+    if m == 0 && there.ice.0 == 0 { return Some(0) }
+    let of = |water: i64| Mass(water) * WATER_SPECIFIC_HEAT + there.ice * ICE_SPECIFIC_HEAT;
+    let past = |m: i64| {
+        let heat = c.solid_energy.0 as i128 + c.skin.0 as i128 + (there.solid_energy.0 as i128 + there.skin.0 as i128) * of(m).0 as i128 / of(there.water.0).0 as i128;
+        heat > ((c.solid_capacity(subs) + of(m)) * crate::tables::CRITICAL).0 as i128
+    };
+    if !past(m) { Some(m) } else if there.ice.0 > 0 && past(0) { None } else { Some(0) }
+}
 
 /// Where the water goes that a settling piece's cells displace: for each
 /// cell (`at`, the piece's cell `c`), the water there beyond what its pores
-/// hold, as (open cell, mass) shares. It goes into open cells (no solid,
+/// take in (`soaks_up`), as (open cell, mass) shares. It goes into open cells (no solid,
 /// no piece, not one of the cells settling) round it, up first, then
 /// −x, +x, −y, +y, never down, each filled to its room (a whole cell of
 /// water), out from those cells in the same order, at most
-/// `DISPLACE_REACH` steps. None if it can't all go.
+/// `DISPLACE_REACH` steps; and what is left, so many steps from any cell of
+/// the piece that touches it, past the others. None if it can't all go, or if ice there can't
+/// go into the pores (a stone lies on a frozen puddle).
 ///
 /// The water's lift (a cell up, at most) isn't booked as work against
 /// gravity, as no move of open water is today. If water's potential energy
 /// is ever booked for open-water moves, this walk must change in the same
 /// commit.
-fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>, wide: bool) -> Option<(Vec<Vec<([usize; 3], i64)>>, Vec<([usize; 3], Vec<([usize; 3], i64)>)>)> {
+///
+/// And where the air goes that they put out: see `displace_air` (at most `reach` steps).
+fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>, reach: usize) -> Option<(Vec<Vec<([usize; 3], i64)>>, Vec<AirMove>)> {
+    let (out, added) = displace_water(w, at, taken, spots, &mut 0)?;
+    let water_of = |r: [usize; 3]| { let c = w.get(r[0], r[1], r[2]); c.water.0 + c.ice.0 + added.get(&r).copied().unwrap_or(0) };
+    let air = displace_air(w, at, &out, &added.keys().copied().collect(), &water_of, taken, spots, reach)?;
+    Some((out, air))
+}
+
+/// Where the water goes of [`displace`], and how much each open cell gets in all. `looked` counts
+/// the cells it looks at.
+#[allow(clippy::type_complexity)]
+fn displace_water(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>, looked: &mut u64) -> Option<(Vec<Vec<([usize; 3], i64)>>, std::collections::BTreeMap<[usize; 3], i64>)> {
     let mut added: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
     let mut out = Vec::with_capacity(at.len());
+    let mut ways: Vec<WaysOut> = Vec::new();
     let open = |r: [usize; 3]| { let c = w.get(r[0], r[1], r[2]); c.substance == NONE && c.solid_mass().0 == 0 && !taken.contains(&r) && !spots.contains(&r) };
     for (q, c) in at {
         let there = w.get(q[0], q[1], q[2]);
-        let cap = c.water_capacity(&w.subs).0;
-        let mut excess = (c.water.0 + there.water.0 - cap).clamp(0, there.water.0);
-        let mut moves = Vec::new();
-        let mut seen = std::collections::BTreeSet::from([*q]);
-        let mut front = vec![*q];
+        let mut excess = there.water.0 - soaks_up(c, there, &w.subs)?;
+        let mut moves: Vec<([usize; 3], i64)> = Vec::new();
+        let room = |r: [usize; 3], added: &std::collections::BTreeMap<[usize; 3], i64>| { let c = w.get(r[0], r[1], r[2]); (WATER_PER_CELL.0 - c.water.0 - c.ice.0 - added.get(&r).copied().unwrap_or(0)).max(0) };
+        let mut give = |r: [usize; 3], excess: &mut i64, added: &mut std::collections::BTreeMap<[usize; 3], i64>| {
+            let take = room(r, added).min(*excess);
+            if take == 0 { return }
+            match moves.iter_mut().find(|m| m.0 == r) { Some(m) => m.1 += take, None => moves.push((r, take)) }
+            *added.entry(r).or_default() += take;
+            *excess -= take;
+        };
+        // From the cell itself.
+        let (mut front, mut seen) = (vec![*q], std::collections::BTreeSet::from([*q]));
         for _ in 0..DISPLACE_REACH {
             if excess == 0 { break }
             let mut next = Vec::new();
             for f in &front {
-                for d in [[0i64, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]] {
-                    let r = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]];
-                    if !w.inside(r[0], r[1], r[2]) { continue }
-                    let r = r.map(|v| v as usize);
+                for d in NOT_DOWN {
+                    *looked += 1;
+                    let Some(r) = step_to(w, *f, d) else { continue };
                     if !seen.insert(r) || !open(r) { continue }
-                    let have = w.get(r[0], r[1], r[2]).water.0 + added.get(&r).copied().unwrap_or(0);
-                    let take = (WATER_PER_CELL.0 - have).clamp(0, excess);
-                    if take > 0 { moves.push((r, take)); *added.entry(r).or_default() += take; excess -= take }
+                    give(r, &mut excess, &mut added);
                     next.push(r);
                 }
             }
             front = next;
         }
+        // And what finds no room so, from under the rest of the piece, out past its other cells.
+        // (Under a wide piece on a puddle it had no way out, and the piece no place in the grid.)
+        if excess > 0 {
+            let k = ways.iter().position(|o| o.index.contains_key(q)).unwrap_or_else(|| { ways.push(WaysOut::new(w, *q, spots, &open, looked)); ways.len() - 1 });
+            for layer in 0..DISPLACE_REACH {
+                while excess > 0 {
+                    let Some(r) = ways[k].nearest(w, *q, layer, &|r| room(r, &added) > 0, looked) else { break };
+                    give(r, &mut excess, &mut added);
+                }
+            }
+        }
         if excess > 0 { return None }
         out.push(moves);
     }
-    // The air in the cells the water goes into: what their gas room (less
-    // the water) holds beyond the open air's density moves on, the same
-    // way (up first, then sideways, at most `DISPLACE_REACH` steps), into
-    // open cells up to twice the open air's density. None if it can't all
-    // go.
-    let bg = w.outside_air.gas_mass().0 as i128; // µg in a whole cell of open air
-    let room_ml = |r: [usize; 3], water: i64| CELL_VOLUME_ML - (water / 1_000_000).min(CELL_VOLUME_ML) - w.get(r[0], r[1], r[2]).solid_share(&w.subs).of(CELL_VOLUME_ML);
-    let mut gas_added: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
-    let water_of = |r: [usize; 3], added: &std::collections::BTreeMap<[usize; 3], i64>| w.get(r[0], r[1], r[2]).water.0 + added.get(&r).copied().unwrap_or(0);
-    let mut gas_moves = Vec::new();
-    let receivers: Vec<[usize; 3]> = added.keys().copied().collect();
-    for r in receivers {
-        let mass = w.get(r[0], r[1], r[2]).gas_mass().0 + gas_added.get(&r).copied().unwrap_or(0);
-        let keep = (bg * room_ml(r, water_of(r, &added)).max(0) as i128 / CELL_VOLUME_ML as i128) as i64;
-        let mut excess = (mass - keep).max(0);
-        if excess == 0 { continue }
-        let mut moves = Vec::new();
-        let mut seen = std::collections::BTreeSet::from([r]);
-        let mut front = vec![r];
-        for _ in 0..DISPLACE_REACH {
-            if excess == 0 { break }
+    Some((out, added))
+}
+
+/// The ways displaced water may go on from a cell, in order.
+const NOT_DOWN: [[i64; 3]; 5] = [[0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]];
+
+fn step_to(w: &World, f: [usize; 3], d: [i64; 3]) -> Option<[usize; 3]> {
+    let r = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]];
+    w.inside(r[0], r[1], r[2]).then(|| r.map(|v| v as usize))
+}
+
+/// The ways out from under a settling piece, past its own cells, for the water of any of them:
+/// the piece's cells that touch one another, walked once.
+///
+/// Water goes to the nearest open cell with room, as a walk out from its own cell, step by step,
+/// comes on them (up, −x, +x, −y, +y, down): the fewest steps through the piece, then the way
+/// whose first step comes first in that order, then its second, and so on. Such a walk for each wet
+/// cell took the square of their number (2.5 s for a slab of 32 x 32 on a puddle). Instead `far`
+/// holds how far each cell is from a way out, at least. Room only ever goes, so that only grows: a
+/// cell that proves farther is put up, for all that come after. (Learning real-time A*, Korf 1990.)
+struct WaysOut {
+    index: std::collections::BTreeMap<[usize; 3], usize>,
+    /// Each cell, and which cells of the piece it touches.
+    cells: Vec<([usize; 3], [Option<usize>; 6])>,
+    /// The open cells round it by how many steps out they are, less one; and each one's number.
+    layers: [Vec<[usize; 3]>; DISPLACE_REACH],
+    layer_of: std::collections::BTreeMap<[usize; 3], usize>,
+    /// For each number of steps out: how many cells of the piece there are, at least, between a
+    /// cell and one with a way so far out to a cell with room; and open cells with none.
+    far: [Vec<usize>; DISPLACE_REACH],
+    shut: [std::collections::BTreeSet<[usize; 3]>; DISPLACE_REACH],
+}
+
+impl WaysOut {
+    fn new(w: &World, q: [usize; 3], spots: &std::collections::BTreeSet<[usize; 3]>, open: &dyn Fn([usize; 3]) -> bool, looked: &mut u64) -> WaysOut {
+        let mut o = WaysOut { index: [(q, 0)].into(), cells: vec![(q, [None; 6])], layers: Default::default(), layer_of: Default::default(), far: Default::default(), shut: Default::default() };
+        let mut k = 0;
+        while k < o.cells.len() {
+            for (i, d) in NOT_DOWN.into_iter().chain([[0, 0, -1]]).enumerate() {
+                *looked += 1;
+                let Some(r) = step_to(w, o.cells[k].0, d) else { continue };
+                if !spots.contains(&r) { continue }
+                let n = *o.index.entry(r).or_insert(o.cells.len());
+                if n == o.cells.len() { o.cells.push((r, [None; 6])) }
+                o.cells[k].1[i] = Some(n);
+            }
+            k += 1;
+        }
+        let mut front: Vec<[usize; 3]> = o.cells.iter().map(|c| c.0).collect();
+        for layer in 0..DISPLACE_REACH {
             let mut next = Vec::new();
             for f in &front {
-                for d in [[0i64, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]] {
-                    let t = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]];
-                    if !w.inside(t[0], t[1], t[2]) { continue }
-                    let t = t.map(|v| v as usize);
-                    if !seen.insert(t) || !open(t) { continue }
-                    let have = w.get(t[0], t[1], t[2]).gas_mass().0 + gas_added.get(&t).copied().unwrap_or(0);
-                    let most = (2 * bg * room_ml(t, water_of(t, &added)).max(0) as i128 / CELL_VOLUME_ML as i128) as i64;
-                    let take = (most - have).clamp(0, excess);
-                    if take > 0 { moves.push((t, take)); *gas_added.entry(t).or_default() += take; excess -= take }
+                for d in NOT_DOWN {
+                    *looked += 1;
+                    let Some(r) = step_to(w, *f, d) else { continue };
+                    if o.layer_of.contains_key(&r) || !open(r) { continue }
+                    o.layer_of.insert(r, layer);
+                    next.push(r);
+                }
+            }
+            o.layers[layer] = next.clone();
+            front = next;
+        }
+        o.far = std::array::from_fn(|_| vec![0; o.cells.len()]);
+        o
+    }
+
+    /// The nearest open cell with room to the piece's cell `q`, of those `layer` + 1 steps out.
+    fn nearest(&mut self, w: &World, q: [usize; 3], layer: usize, room: &dyn Fn([usize; 3]) -> bool, looked: &mut u64) -> Option<[usize; 3]> {
+        // (While one has room, every cell of the piece has a way to it.)
+        while let Some(r) = self.layers[layer].last() { *looked += 1; if room(*r) { break } self.layers[layer].pop(); }
+        if self.layers[layer].is_empty() { return None }
+        let mut way = vec![self.index[&q]];
+        loop {
+            let k = *way.last().expect("it starts at `q`");
+            let far = self.far[layer][k];
+            if far == 0 { if let Some(r) = self.out_from(w, self.cells[k].0, 0, layer, room, looked) { return Some(r) } }
+            let mut least = usize::MAX;
+            let mut on = None;
+            for n in self.cells[k].1.into_iter().flatten() {
+                *looked += 1;
+                let f = self.far[layer][n];
+                if f < far && on.is_none() { on = Some(n) }
+                least = least.min(f);
+            }
+            if let Some(n) = on { way.push(n); continue }
+            // It is farther than it was held to be: back to where the way came from.
+            self.far[layer][k] = least.saturating_add(1);
+            if way.len() > 1 { way.pop(); }
+        }
+    }
+
+    /// The first cell with room `layer` + 1 steps out, by way of the open cells `step` + 1 steps
+    /// out that touch `f`.
+    fn out_from(&mut self, w: &World, f: [usize; 3], step: usize, layer: usize, room: &dyn Fn([usize; 3]) -> bool, looked: &mut u64) -> Option<[usize; 3]> {
+        for d in NOT_DOWN {
+            *looked += 1;
+            let Some(r) = step_to(w, f, d) else { continue };
+            if self.layer_of.get(&r) != Some(&step) || self.shut[layer].contains(&r) { continue }
+            if step == layer { if room(r) { return Some(r) } } else if let Some(r) = self.out_from(w, r, step + 1, layer, room, looked) { return Some(r) }
+            self.shut[layer].insert(r);
+        }
+        None
+    }
+}
+
+/// Air put out of its place: how much leaves each cell (µg), and how much each open cell takes in.
+struct AirMove { from: Vec<([usize; 3], i64)>, to: Vec<([usize; 3], i64)> }
+
+/// Where the air goes that a settling piece, and the water it displaces, put out of their place.
+///
+/// One rule: what a cell's room (less its water) no longer holds at the open air's density goes
+/// into the open space round it, shared by the room there. Cells that touch, of the piece and
+/// under the water it pushed up, are one place, and their air goes as one (from inside a thick
+/// block, out past its other cells). The space round it is what air reaches from there through
+/// open cells, step by step, only as far as it takes for none to be pressed more than
+/// `AIR_PRESSED_PERMILLE` past the open air (warm air presses as cold air of its volume would),
+/// at most `reach` steps; each takes in proportion to what it has left up to that. With no room
+/// enough so near, they share the rest by volume. Every machine walks it in the same order, and
+/// the last cell takes the remainder.
+///
+/// (Each cell's air used to go on its own to the nearest open cell up to twice the open air's
+/// density, then to the very nearest whatever that held: bugs 12, 28, 56 and 110.)
+///
+/// What a cell of the piece can't get rid of, shut in all round, stays in it. None if the air
+/// where the water goes can't go anywhere but into twice its density or more.
+#[allow(clippy::too_many_arguments)]
+fn displace_air(w: &World, at: &[([usize; 3], Cell)], water_moves: &[Vec<([usize; 3], i64)>], wet: &std::collections::BTreeSet<[usize; 3]>, water_of: &dyn Fn([usize; 3]) -> i64, taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>, reach: usize) -> Option<Vec<AirMove>> {
+    let open_air = w.outside_air.gas_mass().0 as i128; // µg in a whole cell of open air
+    let open_t = w.outside_air.gas_temperature().0.max(1) as i128;
+    // (As `Cell::gas_volume_ml`, with the water it will have: less what a living body fills.)
+    let room = |share: Fraction, water: i64, filled: u8| Cell::beside_body((CELL_VOLUME_ML - (water / 1_000_000).min(CELL_VOLUME_ML) - share.of(CELL_VOLUME_ML)).max(0), filled) as i128;
+    // What each cell has too much of.
+    let mut excess: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
+    for r in wet {
+        let c = w.get(r[0], r[1], r[2]);
+        excess.insert(*r, (c.gas_mass().0 - (open_air * room(c.solid_share(&w.subs), water_of(*r), c.filled) / CELL_VOLUME_ML as i128) as i64).max(0));
+    }
+    for (k, (q, c)) in at.iter().enumerate() {
+        let there = w.get(q[0], q[1], q[2]);
+        let water = (c.water.0 + c.ice.0 + there.water.0 + there.ice.0 - water_moves[k].iter().map(|d| d.1).sum::<i64>()).max(0);
+        excess.insert(*q, (c.gas_mass().0 + there.gas_mass().0 - (open_air * room(c.solid_share(&w.subs), water, there.filled) / CELL_VOLUME_ML as i128) as i64).max(0));
+    }
+    const ROUND: [[i64; 3]; 6] = [[0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1]];
+    let beside = |f: [usize; 3], d: [i64; 3]| { let t = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]]; w.inside(t[0], t[1], t[2]).then(|| t.map(|v| v as usize)) };
+    let mut out = Vec::new();
+    let mut given: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
+    let mut placed = std::collections::BTreeSet::new();
+    for first in excess.keys() {
+        if !placed.insert(*first) { continue }
+        // One place: the cells that touch.
+        let mut place = vec![*first];
+        let mut k = 0;
+        while k < place.len() {
+            for d in ROUND { if let Some(t) = beside(place[k], d) { if excess.contains_key(&t) && placed.insert(t) { place.push(t) } } }
+            k += 1;
+        }
+        let total: i64 = place.iter().map(|q| excess[q]).sum();
+        if total == 0 { continue }
+        // The space round it: each cell with what it can take before it is pressed, and its
+        // room; and apart, those another piece lies in or is falling through.
+        let (mut free, mut lain_in): (Vec<([usize; 3], i64, i128)>, Vec<([usize; 3], i64, i128)>) = Default::default();
+        let mut seen: std::collections::BTreeSet<[usize; 3]> = place.iter().copied().collect();
+        let mut front = place.clone();
+        let mut fits = 0i128;
+        for _ in 0..reach {
+            if fits >= total as i128 { break }
+            let mut next = Vec::new();
+            for f in &front {
+                for d in ROUND {
+                    let Some(t) = beside(*f, d) else { continue };
+                    if !seen.insert(t) || w.try_idx(t[0], t[1], t[2]).is_none() { continue }
+                    let c = w.get(t[0], t[1], t[2]);
+                    if spots.contains(&t) { next.push(t); continue }
+                    if !c.permeable(&w.subs) { continue }
                     next.push(t);
+                    let ml = room(c.solid_share(&w.subs), if c.open_water() { water_of(t) } else { 0 }, c.filled);
+                    if ml == 0 || excess.contains_key(&t) { continue }
+                    let holds = c.gas_mass().0 as i128 * c.gas_temperature().0.max(0) as i128 / open_t + given.get(&t).copied().unwrap_or(0) as i128;
+                    let takes = (open_air * ml * AIR_PRESSED_PERMILLE / 1_000 / CELL_VOLUME_ML as i128 - holds).max(0);
+                    if taken.contains(&t) { lain_in.push((t, takes as i64, ml)) } else { fits += takes; free.push((t, takes as i64, ml)) }
                 }
             }
             front = next;
         }
-        if excess > 0 { return None }
-        *gas_added.entry(r).or_default() -= moves.iter().map(|m| m.1).sum::<i64>();
-        gas_moves.push((r, moves));
-    }
-    // The air where a cell settles: the piece's pores (less their water)
-    // hold it at most at the open air's density, and the rest moves on the
-    // same way: up to the open air's density first, then twice it, then
-    // into the nearest open cell whatever it holds (the flow moves it on).
-    // A cell with no pore room (iron, stone) keeps none: it used to keep a
-    // whole cell's air, 1.2 g in 0 ml (WO31 bug 12). With no open cell in
-    // reach at all (shut in), what's left stays, as before.
-    for (k, (q, c)) in at.iter().enumerate() {
-        let there = w.get(q[0], q[1], q[2]);
-        let moved: i64 = out[k].iter().map(|d| d.1).sum();
-        let water = (c.water.0 + there.water.0 - moved).max(0);
-        let room = CELL_VOLUME_ML - (water / 1_000_000).min(CELL_VOLUME_ML) - c.solid_share(&w.subs).of(CELL_VOLUME_ML);
-        let keep = (bg * room.max(0) as i128 / CELL_VOLUME_ML as i128) as i64;
-        let mut excess = (c.gas_mass().0 + there.gas_mass().0 - keep).max(0);
-        if excess == 0 { continue }
-        let mut moves: Vec<([usize; 3], i64)> = Vec::new();
-        // (`wide`, of a heap whose cells go in one by one, many at once: up to a tenth more than
-        // the open air's density before that, a step further off if need be, and then by less
-        // than twice (1.3 and 1.6 times \[U\]). A leaf that came down in a tight spot doubled the
-        // air in one cell.)
-        let stages: &[i128] = if wide { &[1_000, 1_100, 1_300, 1_600, 2_000, i128::MAX] } else { &[1_000, 2_000, i128::MAX] };
-        for &times in stages {
-            let mut seen = std::collections::BTreeSet::from([*q]);
-            let mut front = vec![*q];
-            for _ in 0..if wide { APART_AIR } else { DISPLACE_REACH } {
-                if excess == 0 { break }
-                let mut next = Vec::new();
-                for f in &front {
-                    for d in [[0i64, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]] {
-                        let t = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]];
-                        if !w.inside(t[0], t[1], t[2]) { continue }
-                        let t = t.map(|v| v as usize);
-                        if !seen.insert(t) || !open(t) { continue }
-                        let have = w.get(t[0], t[1], t[2]).gas_mass().0 + gas_added.get(&t).copied().unwrap_or(0);
-                        let most = if times == i128::MAX { i64::MAX } else { (times * bg * room_ml(t, water_of(t, &added)).max(0) as i128 / CELL_VOLUME_ML as i128 / 1_000) as i64 };
-                        let take = (most.saturating_sub(have)).clamp(0, excess);
-                        if take > 0 {
-                            match moves.iter_mut().find(|m| m.0 == t) { Some(m) => m.1 += take, None => moves.push((t, take)) }
-                            *gas_added.entry(t).or_default() += take;
-                            excess -= take;
-                        }
-                        next.push(t);
-                    }
-                }
-                front = next;
-            }
-            if excess == 0 { break }
+        if fits < total as i128 {
+            free.extend(lain_in);
+            // (And what room the water leaves where it goes: a pocket of air under a lake.)
+            free.extend(place.iter().filter(|q| !spots.contains(*q)).map(|q| { let c = w.get(q[0], q[1], q[2]); (*q, 0, room(c.solid_share(&w.subs), water_of(*q), c.filled)) }).filter(|f| f.2 > 0));
         }
-        if !moves.is_empty() { gas_moves.push((*q, moves)) }
+        let (fits, ml) = free.iter().fold((0i128, 0i128), |a, f| (a.0 + f.1 as i128, a.1 + f.2));
+        let over = (total as i128 - fits).max(0);
+        // Water isn't pushed in where the air it puts out would be pressed to more than twice the
+        // open air's density.
+        let by_water: i64 = place.iter().filter(|q| !spots.contains(*q)).map(|q| excess[q]).sum();
+        if (by_water as i128 - fits).max(0) * CELL_VOLUME_ML as i128 > open_air * ml { return None }
+        if free.is_empty() { continue }
+        let mut to: Vec<([usize; 3], i64)> = free.iter().map(|&(t, takes, room)| (t, (if over > 0 { takes as i128 + over * room / ml } else { total as i128 * takes as i128 / fits }) as i64)).collect();
+        let last = to.iter().rposition(|t| t.1 > 0).unwrap_or(to.len() - 1);
+        to[last].1 += total - to.iter().map(|t| t.1).sum::<i64>();
+        to.retain(|t| t.1 > 0);
+        for (t, m) in &to { *given.entry(*t).or_default() += m }
+        out.push(AirMove { from: place.iter().map(|q| (*q, excess[q])).filter(|f| f.1 > 0).collect(), to });
     }
-    Some((out, gas_moves))
+    Some(out)
 }
 
 /// The structure check's balance rule ([`crate::structure`]) for a piece
@@ -3147,10 +3388,23 @@ fn cell_corners(pose: &Pose, o: [i32; 3]) -> [crate::support::P3; 8] {
     })
 }
 
+/// The solid grid cell (less `unheld`) a piece meets at `q`: the one there, or past the box's
+/// sides, where the solver's ground goes on for `MARGIN` cells (`rebuild_ground`), the opaque edge
+/// cell that goes on there. (Seen only inside, a table with a leg past the side stood on its
+/// other leg alone to the rule, and was tipped again and again: bug 92.)
+fn ground_at(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, q: [i64; 3]) -> Option<[usize; 3]> {
+    let (nx, ny, m) = (w.nx as i64, w.ny as i64, MARGIN as i64);
+    if q[2] < 0 || q[2] >= w.nz as i64 || q[0] < -m || q[1] < -m || q[0] >= nx + m || q[1] >= ny + m { return None }
+    let e = [q[0].clamp(0, nx - 1) as usize, q[1].clamp(0, ny - 1) as usize, q[2] as usize];
+    let c = w.get(e[0], e[1], e[2]);
+    let past = !w.inside(q[0], q[1], q[2]);
+    (c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&e) && (!past || c.opaque(&w.subs))).then_some(e)
+}
+
 /// What a piece at `pose` lies on, exactly (see [`crate::support`]): the
 /// convex hull, in plan (µm, with each corner's support height), of where
-/// its cells' bottoms lie on the tops of solid grid cells (less `unheld`)
-/// and of sleeping pieces' boxes (`others`: pose and cells), within 1 cm;
+/// its cells' bottoms lie on the tops of solid grid cells (less `unheld`;
+/// past the box's sides too: `ground_at`) and of sleeping pieces' boxes (`others`: pose and cells), within 1 cm;
 /// and its centre of mass in plan (µm). Empty if it lies on nothing.
 fn exact_support(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], others: &[(Pose, Vec<[i32; 3]>)]) -> (Vec<crate::support::P3>, crate::support::P2) {
     use crate::support::*;
@@ -3161,7 +3415,7 @@ fn exact_support(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pos
     for (o, c) in piece {
         let k = cell_corners(pose, *o);
         for q in &k { for a in 0..3 { lo[a] = lo[a].min(q[a]); hi[a] = hi[a].max(q[a]) } }
-        let cm = (c.solid_mass().0 + c.water.0).max(0) as i128;
+        let cm = (c.solid_mass().0 + c.water.0 + c.ice.0).max(0) as i128;
         let cx: i128 = k.iter().map(|q| q[0] as i128).sum::<i128>() / 8;
         let cy: i128 = k.iter().map(|q| q[1] as i128).sum::<i128>() / 8;
         m += cm; mx += cm * cx; my += cm * cy;
@@ -3173,11 +3427,9 @@ fn exact_support(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pos
     let mut tops: Vec<Face> = Vec::new();
     let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
     for z in (cell(lo[2] - 10_000) - 1).max(0)..=(cell(zb_hi + 10_000)).min(dims[2] - 1) {
-        for y in cell(lo[1]).max(0)..=cell(hi[1]).min(dims[1] - 1) {
-            for x in cell(lo[0]).max(0)..=cell(hi[0]).min(dims[0] - 1) {
-                let q = [x as usize, y as usize, z as usize];
-                let c = w.get(q[0], q[1], q[2]);
-                if c.substance == NONE || c.solid_mass().0 <= 0 || unheld.contains(&q) { continue }
+        for y in cell(lo[1]).max(-(MARGIN as i64))..=cell(hi[1]).min(dims[1] - 1 + MARGIN as i64) {
+            for x in cell(lo[0]).max(-(MARGIN as i64))..=cell(hi[0]).min(dims[0] - 1 + MARGIN as i64) {
+                let Some(q) = ground_at(w, unheld, [x, y, z]) else { continue };
                 // Only a top that is open: not one inside the ground, under
                 // another opaque solid cell (grass or leaves over it, or in
                 // the cell where the piece lies, leave it open).
@@ -3285,7 +3537,7 @@ fn piece_com(pose: &Pose, piece: &[([i32; 3], Cell)]) -> crate::support::P3 {
     for (o, c) in piece {
         let k = cell_corners(pose, *o);
         let centre: [i128; 3] = core::array::from_fn(|a| k.iter().map(|q| q[a] as i128).sum::<i128>() / 8);
-        let cm = (c.solid_mass().0 + c.water.0).max(0) as i128;
+        let cm = (c.solid_mass().0 + c.water.0 + c.ice.0).max(0) as i128;
         m += cm;
         for a in 0..3 { s[a] += cm * centre[a]; box_sum[a] += centre[a] }
     }
@@ -3310,7 +3562,7 @@ fn open_faces(own: &dyn Fn([i64; 3]) -> bool, o: [i64; 3]) -> [bool; 6] {
 
 /// What may hold a piece at `pose`, for the statics check: its exact
 /// contacts ([`crate::support::contacts_open`], within 1 cm, open faces
-/// only) with solid grid cells (less `unheld`) and with the sleeping
+/// only) with solid grid cells (less `unheld`; `ground_at`) and with the sleeping
 /// pieces `others` (pose and cells), each with its friction. A contact
 /// pushing it sideways at all counts on a grid cell only if the cell's
 /// column is bonded down to the bottom of the world (as `props_carry` has
@@ -3323,7 +3575,7 @@ fn holding_contacts(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, 
     let mine = offset_boxes(pose, &offs);
     let um = (CELL_M as f64 * 1e6).round() as i64;
     let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
-    let solid = |q: [i64; 3]| (0..3).all(|a| q[a] >= 0 && q[a] < dims[a]) && { let u = q.map(|v| v as usize); let c = w.get(u[0], u[1], u[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&u) };
+    let solid = |q: [i64; 3]| ground_at(w, unheld, q).is_some();
     let theirs: Vec<(Vec<[crate::support::P3; 8]>, std::collections::BTreeSet<[i32; 3]>, &Vec<[i32; 3]>)> = others.iter().map(|(op, oc)| (offset_boxes(op, oc), oc.iter().copied().collect(), oc)).collect();
     let bounds = |b: &[crate::support::P3; 8]| -> ([i64; 3], [i64; 3]) { (core::array::from_fn(|a| b.iter().map(|q| q[a]).min().unwrap()), core::array::from_fn(|a| b.iter().map(|q| q[a]).max().unwrap())) };
     let mut out = Vec::new();
@@ -3333,14 +3585,14 @@ fn holding_contacts(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, 
         let (lo, hi) = bounds(b);
         let (lo, hi) = (lo.map(|v| v - NEAR), hi.map(|v| v + NEAR));
         for z in lo[2].div_euclid(um).max(0)..=hi[2].div_euclid(um).min(dims[2] - 1) {
-            for y in lo[1].div_euclid(um).max(0)..=hi[1].div_euclid(um).min(dims[1] - 1) {
-                for x in lo[0].div_euclid(um).max(0)..=hi[0].div_euclid(um).min(dims[0] - 1) {
-                    if !solid([x, y, z]) { continue }
+            for y in lo[1].div_euclid(um).max(-(MARGIN as i64))..=hi[1].div_euclid(um).min(dims[1] - 1 + MARGIN as i64) {
+                for x in lo[0].div_euclid(um).max(-(MARGIN as i64))..=hi[0].div_euclid(um).min(dims[0] - 1 + MARGIN as i64) {
+                    let Some(at) = ground_at(w, unheld, [x, y, z]) else { continue };
                     let cell: [crate::support::P3; 8] = core::array::from_fn(|k| [(x + (k & 1) as i64) * um, (y + ((k >> 1) & 1) as i64) * um, (z + ((k >> 2) & 1) as i64) * um]);
                     let mut anchored: Option<bool> = None;
                     for c in crate::support::contacts_open(b, mine_open, &cell, open_faces(&solid, [x, y, z])) {
                         let side = c.normal[0] != 0 || c.normal[1] != 0;
-                        if side && !*anchored.get_or_insert_with(|| bonded_down(w, [x as usize, y as usize, z as usize])) { continue }
+                        if side && !*anchored.get_or_insert_with(|| bonded_down(w, at)) { continue }
                         out.push((c, MU_GROUND))
                     }
                 }
@@ -3580,7 +3832,7 @@ fn wedged_on_pose(w: &World, solid: &dyn Fn([usize; 3]) -> bool, pose: &Pose, pi
             let local = Vector::new(INSET + (o[0] as f32 + d[0]) * size[0], INSET + (o[1] as f32 + d[1]) * size[1], (o[2] as f32 + d[2]) * size[2]);
             corners.push(*pose * local / CELL_M);
         }
-        let cm = (c.solid_mass().0 + c.water.0).max(0) as f32;
+        let cm = (c.solid_mass().0 + c.water.0 + c.ice.0).max(0) as f32;
         com += cm * (*pose * Vector::new((o[0] as f32 + 0.5) * CELL_M, (o[1] as f32 + 0.5) * CELL_M, (o[2] as f32 + 0.5) * CELL_M) / CELL_M);
         m += cm;
     }
@@ -3702,6 +3954,54 @@ fn square_move_um(pose: &Pose, cells: &[([i32; 3], Cell)], block: &[[i64; 3]], q
     worst
 }
 
+/// Where two things meet at many points, the solver takes four: the deepest, and those furthest
+/// round it. Rapier picks them among all within 2 cm of touching, so one of the four may hover
+/// 14 mm up and hold nothing, in place of one that bears (bug 90: a big flat piece lying on two
+/// edges was held at one end of its loaded edge at a time, sank at the other, and was raised out
+/// again, tick after tick). Here the four are picked the same way, but among those that bear:
+/// within `BEARS_M` of the deepest, or of touching. Only for a piece that sinks so (`SINKS`): for
+/// every piece it would change how each lands, and cost the solver its shortcut for things that
+/// have hardly moved, which it takes only where nobody looks at its contacts.
+struct Bearing;
+impl PhysicsHooks for Bearing {
+    fn modify_solver_contacts(&self, c: &mut ContactModificationContext) {
+        let (at1, at2) = (*c.colliders[c.collider1].position(), *c.colliders[c.collider2].position());
+        let Some(m) = c.rigid_mut() else { return };
+        let pts = &m.manifold.points;
+        if pts.len() <= 4 || m.solver_contacts.is_empty() { return }
+        let deepest = (0..pts.len()).min_by(|&a, &b| pts[a].dist.total_cmp(&pts[b].dist)).expect("points");
+        let bears = pts[deepest].dist.max(0.0) + BEARS_M;
+        // (Rapier's four all bear: they are the same four.)
+        if m.solver_contacts.iter().all(|s| s.dist <= bears) { return }
+        let from = pts[deepest].local_p1;
+        let best = |by: &dyn Fn(Vector) -> f32, but: &[usize]| {
+            let mut best: Option<(f32, usize)> = None;
+            for (i, p) in pts.iter().enumerate() {
+                if p.dist > bears || but.contains(&i) { continue }
+                let v = by(p.local_p1 - from);
+                if best.is_none_or(|b| v > b.0) { best = Some((v, i)) }
+            }
+            best.map(|b| b.1)
+        };
+        let mut four = vec![deepest];
+        if let Some(far) = best(&|d| d.length_squared(), &four) {
+            four.push(far);
+            let across = (pts[far].local_p1 - from).cross(m.manifold.local_n1);
+            let sides = [best(&|d| -d.dot(across), &four), best(&|d| d.dot(across), &four)];
+            for i in sides.into_iter().flatten() { if !four.contains(&i) { four.push(i) } }
+        }
+        four.sort_unstable();
+        let (at1, at2) = (m.manifold.subshape_pos1().map_or(at1, |p| at1 * *p), m.manifold.subshape_pos2().map_or(at2, |p| at2 * *p));
+        let like = m.solver_contacts[0];
+        m.solver_contacts.clear();
+        for i in four {
+            let (p, mut s) = (&pts[i], like);
+            s.contact_id = [i as u32 | if p.data.impulse == 0.0 { 1 << 31 } else { 0 }];
+            (s.anchor1, s.anchor2, s.dist) = (at1 * p.local_p1, at2 * p.local_p2, p.dist);
+            m.solver_contacts.push(s);
+        }
+    }
+}
 /// Whether a piece is nothing but leaves and grass.
 fn foliage(p: &Piece) -> bool { p.cells.iter().all(|(_, c)| c.substance == GRASS || c.substance == LEAVES) }
 
@@ -3787,7 +4087,10 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
         // c_v × T at the temperature of the gas it leaves, and vapour its
         // latent heat L₀ too (as the gas's energy is made up: see
         // `Cell::gas_temperature`), so neither side's temperature moves.
-        let (vb, vg) = (bc.gas_volume_ml(&subs) as i128, gc.gas_volume_ml(&subs) as i128);
+        // (Air blows through a cell of grass or leaves: it is the grid's, not the piece's. See
+        // `lift_out`.)
+        let shut_in = !bc.permeable(&subs) || bc.gas_mass().0 > 0;
+        let (vb, vg) = (if shut_in { bc.gas_volume_ml(&subs) } else { 0 } as i128, gc.gas_volume_ml(&subs) as i128);
         if vb > 0 && vg > 0 {
             let (tb, tg) = (bc.gas_temperature(), gc.gas_temperature());
             let mut e = Energy(0);
@@ -3804,6 +4107,8 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
             bc.energy -= e;
             gc.energy += e;
         }
+        // Its water freezes and thaws as a grid cell's does.
+        crate::chem::freeze_and_melt(bc, &subs);
         w.set(g[0], g[1], g[2], gc);
     }
     // By contact, with the solid of each grid cell its samples touch
@@ -3878,5 +4183,143 @@ mod near_box_tests {
         assert!(checked - before >= 15, "at {o} m, blocks of {na} and {nb}: only {} of 60 tilts touched", checked - before);
         }
         assert!(checked >= 100, "only {checked} of the tilts touched");
+    }
+}
+
+#[cfg(test)]
+mod displaced_water_tests {
+    use super::*;
+    use crate::substance::{BRICK, IRON, STONE};
+    use crate::units::celsius;
+
+    type Spots = std::collections::BTreeSet<[usize; 3]>;
+
+    /// [`displace_water`] as first written: a walk through the whole piece for every wet cell.
+    #[allow(clippy::type_complexity)]
+    fn displace_water_by_walks(w: &World, at: &[([usize; 3], Cell)], taken: &Spots, spots: &Spots) -> Option<(Vec<Vec<([usize; 3], i64)>>, std::collections::BTreeMap<[usize; 3], i64>)> {
+        let mut added: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
+        let mut out = Vec::new();
+        let open = |r: [usize; 3]| { let c = w.get(r[0], r[1], r[2]); c.substance == NONE && c.solid_mass().0 == 0 && !taken.contains(&r) && !spots.contains(&r) };
+        for (q, c) in at {
+            let there = w.get(q[0], q[1], q[2]);
+            let mut excess = there.water.0 - soaks_up(c, there, &w.subs)?;
+            let mut moves: Vec<([usize; 3], i64)> = Vec::new();
+            for whole in [false, true] {
+                let mut front = vec![*q];
+                let mut seen = Spots::from([*q]);
+                let mut k = 0;
+                while whole && k < front.len() {
+                    for d in NOT_DOWN.into_iter().chain([[0, 0, -1]]) { if let Some(r) = step_to(w, front[k], d) { if spots.contains(&r) && seen.insert(r) { front.push(r) } } }
+                    k += 1;
+                }
+                for _ in 0..DISPLACE_REACH {
+                    if excess == 0 { break }
+                    let mut next = Vec::new();
+                    for f in &front {
+                        for d in NOT_DOWN {
+                            let Some(r) = step_to(w, *f, d) else { continue };
+                            if !seen.insert(r) || !open(r) { continue }
+                            let have = w.get(r[0], r[1], r[2]).water.0 + w.get(r[0], r[1], r[2]).ice.0 + added.get(&r).copied().unwrap_or(0);
+                            let take = (WATER_PER_CELL.0 - have).clamp(0, excess);
+                            if take > 0 {
+                                match moves.iter_mut().find(|m| m.0 == r) { Some(m) => m.1 += take, None => moves.push((r, take)) }
+                                *added.entry(r).or_default() += take;
+                                excess -= take;
+                            }
+                            next.push(r);
+                        }
+                    }
+                    front = next;
+                }
+            }
+            if excess > 0 { return None }
+            out.push(moves);
+        }
+        Some((out, added))
+    }
+
+    /// The water a piece displaces goes where a walk through the piece for each of its cells would
+    /// take it, to the microgram and in the same order: blocks, slabs and scattered cells, in
+    /// puddles and pools, among stones and cells that other pieces lie in; and in the last 300
+    /// scenes some of the water frozen, which takes up room and never moves.
+    #[test]
+    fn water_from_under_a_piece_goes_where_a_walk_for_each_cell_takes_it() {
+        let t = celsius(15);
+        let mut rng = crate::rng::Stream(8);
+        let mut below = |n: usize| rng.below(n as u64) as usize;
+        let (mut went, mut under, mut stuck) = (0, 0, 0);
+        let mut on_ice = 0;
+        for scene in 0..900 {
+            let mut w = World::new(14, 14, 6, 1, t);
+            let subs = w.subs.clone();
+            let deep = [20, 50, 90, 100][below(4)];
+            // (Often a roof low over it, with holes: no way out but round the sides.)
+            let roof = [0, 0, 30, 38, 40][below(5)];
+            let stones = [0, 4, 12][below(3)];
+            for z in 0..3 { for y in 0..14 { for x in 0..14 {
+                let c = if z == 0 || below(40) < stones { Cell::solid_of(STONE, 1000, 2, t, &subs) } else if z == 1 || below(3) == 0 { Cell::puddle(1 + below(deep) as i64, t, &subs) } else { continue };
+                let mut c = c;
+                if scene >= 600 && c.substance == NONE && below(12) == 0 { c.ice = Mass(c.water.0 * (1 + below(4) as i64) / 4); c.water -= c.ice; c.set_temperature(celsius(0), &subs) }
+                w.set(x, y, z, c);
+            } } }
+            let (nx, ny, nz) = (1 + below(12), 1 + below(12), 1 + below(2));
+            for y in 0..14 { for x in 0..14 { if below(40) < roof { w.set(x, y, 1 + nz, Cell::solid_of(STONE, 1000, 2, t, &subs)) } } }
+            let (x0, y0, gaps) = (below(15 - nx), below(15 - ny), [0, 0, 5, 20][below(4)]);
+            let mut spots = Spots::new();
+            for z in 1..1 + nz { for y in y0..y0 + ny { for x in x0..x0 + nx {
+                if below(40) >= gaps && w.get(x, y, z).substance == NONE { spots.insert([x, y, z]); }
+            } } }
+            let taken: Spots = (0..below(12)).map(|_| [below(14), below(14), 1 + below(3)]).filter(|q| !spots.contains(q)).collect();
+            let mut at: Vec<([usize; 3], Cell)> = spots.iter().map(|q| (*q, Cell::solid_of([IRON, BRICK][below(2)], 1000, 0, t, &subs))).collect();
+            for k in (1..at.len()).rev() { at.swap(k, below(k + 1)) }
+            let new = displace_water(&w, &at, &taken, &spots, &mut 0);
+            assert_eq!(new, displace_water_by_walks(&w, &at, &taken, &spots), "scene {scene}");
+            match new {
+                None => stuck += 1,
+                Some((moves, added)) => {
+                    went += 1;
+                    on_ice += at.iter().any(|(q, _)| w.get(q[0], q[1], q[2]).ice.0 > 0) as i32;
+                    for (q, c) in &at { let i = w.get(q[0], q[1], q[2]).ice.0; assert!(i == 0 || i <= c.water_capacity(&subs).0, "scene {scene}: ice with no room") }
+                    for (q, m) in &added { let c = w.get(q[0], q[1], q[2]); assert!(c.water.0 + c.ice.0 + m <= WATER_PER_CELL.0, "scene {scene}: too full") }
+                    // (Out from under others: more than its own four steps.)
+                    if moves.iter().zip(&at).any(|(m, (q, _))| m.iter().any(|(r, _)| (0..3).map(|a| r[a].abs_diff(q[a])).sum::<usize>() > DISPLACE_REACH)) { under += 1 }
+                }
+            }
+        }
+        assert!(on_ice > 10, "{on_ice} pieces took ice in");
+        assert!(went > 300 && under > 50 && stuck > 10, "{went} went, {under} of them from under others; {stuck} found no room");
+    }
+
+    /// How many cells are looked at for the water under a wide slab grows as the slab does, not as
+    /// its square: a slab of 32 x 32 on a puddle 2 cm deep stopped the game for 2.5 s. (Counted,
+    /// not timed.)
+    #[test]
+    fn the_work_for_water_under_a_slab_grows_as_the_slab_does() {
+        let t = celsius(15);
+        let work = |n: usize, rim: usize, roof: bool| {
+            let side = n + 2 * rim + 2;
+            let mut w = World::new(side, side, 8, 1, t);
+            let subs = w.subs.clone();
+            for z in 0..8 { for y in 0..side { for x in 0..side {
+                let wall = z == 0 || (roof && z == 3) || x == 0 || y == 0 || x == side - 1 || y == side - 1;
+                if wall { w.set(x, y, z, Cell::solid_of(STONE, 1000, 2, t, &subs)) } else if z == 1 { w.set(x, y, z, Cell::puddle(20, t, &subs)) }
+            } } }
+            let spots: Spots = (0..2 * n * n).map(|i| [1 + rim + i % n, 1 + rim + i / n % n, 1 + i / (n * n)]).collect();
+            let at: Vec<_> = spots.iter().map(|q| (*q, Cell::solid_of(IRON, 1000, 0, t, &subs))).collect();
+            let mut looked = 0;
+            let went = displace_water(&w, &at, &Spots::new(), &spots, &mut looked).is_some();
+            println!("{n} x {n}, rim {rim}, roof {roof}: went {went}, looked at {looked} cells, {} for each of the slab's", looked / at.len() as u64);
+            assert!(went, "{n} x {n}: the water has room");
+            looked / at.len() as u64
+        };
+        // (A walk for each wet cell looks at some 6,000 for each of a slab of 32 x 32, and four
+        // times that at 64 x 64.)
+        for rim in [8, 1] {
+            let each = [8, 16, 32, 64].map(|n| work(n, rim, false));
+            assert!(each[3] <= each[0], "{each:?} looks for each cell of the slab");
+        }
+        // With a roof on it, the way is out at the sides, and longer the wider it is.
+        let each = [8, 16, 32].map(|n| work(n, 24, true));
+        assert!(each[2] < 200, "{each:?} looks for each cell of the slab, under a roof");
     }
 }

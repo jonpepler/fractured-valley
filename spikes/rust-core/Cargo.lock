@@ -333,6 +333,8 @@ dependencies = [
 name = "fv-core"
 version = "0.0.0"
 dependencies = [
+ "fv-weather",
+ "fv-weather-hourly",
  "libm",
  "num-bigint",
  "num-traits",
@@ -356,7 +358,19 @@ dependencies = [
  "fv-wasm",
  "pollster",
  "rayon",
+ "web-time",
  "wgpu",
+]
+
+[[package]]
+name = "fv-gpu-time"
+version = "0.0.0"
+dependencies = [
+ "fv-core",
+ "fv-gpu",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -385,6 +399,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-render",
+ "fv-rot",
  "fv-weather",
  "rustc-hash",
 ]
@@ -412,7 +427,15 @@ dependencies = [
  "fv-draw",
  "fv-plants",
  "fv-render",
+ "fv-rot-rates",
  "fv-weather",
+ "libm",
+]
+
+[[package]]
+name = "fv-rot-rates"
+version = "0.0.0"
+dependencies = [
  "libm",
 ]
 
@@ -420,9 +443,13 @@ dependencies = [
 name = "fv-sandbox"
 version = "0.0.0"
 dependencies = [
+ "fv-body",
  "fv-core",
  "fv-draw",
+ "fv-mind-lab",
  "fv-render",
+ "fv-sound",
+ "fv-speech",
  "fv-wasm",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -448,10 +475,17 @@ dependencies = [
 name = "fv-sound"
 version = "0.0.0"
 dependencies = [
+ "fv-body",
  "fv-core",
+ "fv-mind-lab",
+ "fv-speech",
  "rayon",
  "rustc-hash",
 ]
+
+[[package]]
+name = "fv-speech"
+version = "0.0.0"
 
 [[package]]
 name = "fv-wasm"
@@ -462,9 +496,11 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-lives",
+ "fv-mind-lab",
  "fv-plants",
  "fv-rot",
  "fv-sound",
+ "fv-speech",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
 ]
@@ -486,6 +522,7 @@ version = "0.0.0"
 dependencies = [
  "fv-draw",
  "fv-mind-lab",
+ "fv-rot-rates",
 ]
 
 [[package]]
@@ -1601,6 +1638,16 @@ name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

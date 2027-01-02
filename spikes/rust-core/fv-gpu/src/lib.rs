@@ -8,16 +8,20 @@
 //! every cell (`diffuse_brick`) and each brick's edge tally. All arithmetic
 //! is 64/128-bit integer, emulated with 32-bit words in `diffuse.wgsl`.
 
+mod edge;
 pub mod levels;
 pub mod pool;
 pub mod rad;
+pub mod wait;
 pub mod whole;
+mod windows;
 
+pub use edge::edge_shader_source;
+use wait::Instant;
 use fv_core::cell::Cell;
 use fv_core::substance::*;
 use fv_core::transport::{side, sides, FaceVelocity, Side};
 use fv_core::world::{World, BRICK_CELLS, TICK};
-use std::time::Instant;
 
 // transport.rs's constants, read from fv-core itself so they can't drift.
 use fv_core::transport::{ENTRAINMENT_PERMILLE, FILM as FILM_G, FLAME_CONTACT as FLAME_T, FLAME_FACE_G, FLAME_LEAN_PERMILLE, MIX_QUANTUM_UL, SEEP_DIVISOR, STILL_MIX_UL, TURBULENT_MIX_NL_PER_MM_S};
@@ -62,9 +66,9 @@ pub fn pack_cell(v: &mut Vec<u32>, c: &Cell) {
 
 pub fn pack_side(v: &mut Vec<u32>, s: &Side) {
     for x in [s.t.0, s.t_cond.0, s.t_skin.0, s.gas_ml, s.half.0, s.excess.0, s.flame_t.0, s.flame_heat.0, s.flame_fill, s.fuel_g, s.reached, s.water_g, s.cap_cond, s.cap_skin] { push64(v, x) }
-    // (The surroundings' temperature beside the two flags: below 2³⁰ mK.)
-    let amb = u32::try_from(s.ambient.0).ok().filter(|&t| t < 1 << 30).expect("the surroundings below 10⁶ K");
-    v.push(s.permeable as u32 | (s.wet as u32) << 1 | amb << 2);
+    // (The surroundings' temperature beside the three flags: below 2²⁹ mK.)
+    let amb = u32::try_from(s.ambient.0).ok().filter(|&t| t < 1 << 29).expect("the surroundings below 5·10⁵ K");
+    v.push(s.permeable as u32 | (s.wet as u32) << 1 | (s.shut as u32) << 2 | amb << 3);
 }
 
 /// Everything the shader reads, packed: the input of one diffusion phase.
@@ -183,23 +187,7 @@ impl GpuDiffusion {
     /// A device (a real GPU if there is one, else a software one) and the
     /// buffers for worlds the size of `w`.
     pub fn new(w: &World) -> Result<GpuDiffusion, String> {
-        let instance = instance();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            ..Default::default()
-        })).map_err(|e| format!("no GPU adapter: {e}"))?;
-        let info = adapter.get_info();
-        let mut limits = wgpu::Limits::default();
-        let al = adapter.limits();
-        limits.max_storage_buffer_binding_size = al.max_storage_buffer_binding_size;
-        limits.max_buffer_size = al.max_buffer_size;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fv-gpu"),
-            required_limits: limits,
-            ..Default::default()
-        })).map_err(|e| format!("no GPU device: {e}"))?;
+        let (device, queue, info) = wait::block(wait::device("fv-gpu"))?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("diffuse"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
 
         let n = w.cells.len();

@@ -20,6 +20,7 @@ pub mod rng;
 pub mod scene;
 pub mod sim;
 pub mod sleep;
+pub mod snow;
 pub mod structure;
 pub mod substance;
 pub mod statics;

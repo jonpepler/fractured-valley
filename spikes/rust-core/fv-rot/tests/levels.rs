@@ -363,6 +363,22 @@ fn on_the_fast_clock_far_and_near_match_bit_for_bit() {
     assert!(state(&near, &rn, at) == state(&far, &rf, at), "far and near differ on the fast clock");
 }
 
+/// Each day of a skip has its own sun, on two levels as on one: one bright day of twelve
+/// is the same however the skip is cut.
+#[test]
+fn each_day_has_its_own_sun_far_from_anyone() {
+    let run = |bright: usize, by_day: bool| {
+        let (mut sim, mut rot, _) = start(&[]);
+        rot.weather_ahead((0..12).map(|d| fv_weather::Day { air_mc: 15_000, rel_humidity_permille: 700, global_j: if d == bright { 25_000_000 } else { 0 }, ..Default::default() }));
+        if by_day { for _ in 0..12 { rot.advance(&mut sim, DAY_MS) } } else { rot.advance(&mut sim, 12 * DAY_MS) }
+        exact(&sim, "sunny");
+        rot.dried
+    };
+    let (once, days, none) = (run(0, false), run(0, true), run(99, false));
+    eprintln!("water dried off in twelve days, the first bright: {once} µg in one go, {days} day by day; {none} with none bright");
+    assert!((once - days).abs() * 1_000 <= days && once > none);
+}
+
 /// `adopt_surface` finds what looking at every cell finds, on a sparse
 /// valley and a plain box, and brings only the ground it needs.
 #[test]

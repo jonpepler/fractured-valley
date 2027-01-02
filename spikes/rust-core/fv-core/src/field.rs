@@ -291,7 +291,7 @@ fn kappas(c: &crate::cell::Cell, subs: &[Substance], band: usize) -> (i64, i64, 
 
 fn ionising_kappa(c: &crate::cell::Cell, subs: &[Substance]) -> i64 {
     let sub = &subs[c.substance as usize];
-    let mass = (c.solid_mass().0 + c.water.0 + c.gas_mass().0) / CELL_VOLUME_ML;
+    let mass = (c.solid_mass().0 + c.water.0 + c.ice.0 + c.gas_mass().0) / CELL_VOLUME_ML;
     let mu = if c.substance == NONE { 60 } else { sub.optics.ionising_cm2_per_g };
     mu * mass / 1_000 * ONE / 10_000
 }

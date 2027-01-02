@@ -340,10 +340,9 @@ fn rotted_fat_turns_dark_and_the_books_close() {
     assert_eq!((subs::old_fat().volatile_chemical, subs::old_fat().vapour_burn), (subs::fat().volatile_chemical, subs::fat().vapour_burn));
 }
 
-/// A labelled gap: what fat leaves (its fibres and minerals, a fiftieth of
-/// it) stays lying as a wisp of old fat, and never goes into the soil under it.
+/// What fat leaves (its fibres and minerals, a fiftieth of it) ends as a little soil
+/// where it lay, and doesn't stay for ever as a wisp of old fat.
 #[test]
-#[should_panic(expected = "what's left of old fat goes into the soil")] // fv-soak/known-gaps/
 fn old_fat_ends_up_in_the_soil() {
     let mut w = World::new(4, 4, 4, 1, celsius(20));
     subs::add_local(&mut w.subs);
@@ -357,6 +356,45 @@ fn old_fat_ends_up_in_the_soil() {
     if (sim.energy_gap(), sim.mass_gap(), sim.first_impossible()) != (0, 0, None) { panic!("the books don't close") }
     let left = sim.world.get(1, 1, 1);
     assert!(!subs::is_fat(&sim.world.subs, left.substance), "what's left of old fat goes into the soil: {} µg still lies there after ten years", left.solid_mass().0);
+    assert_eq!(left.substance, SOIL);
+    // A fiftieth of it: its char and minerals, and its nitrogen.
+    let was = 800_000 * CELL_VOLUME_ML;
+    assert!((was / 60..was / 45).contains(&left.solid_mass().0), "{} µg of {was}", left.solid_mass().0);
+    rot.check(&sim).unwrap();
+}
+
+/// On the fast clock too the last of it goes, as fast as the air there feeds it: a hundredth
+/// of a cell rots on, and the last few hundred milligrams are soil at once.
+#[test]
+fn the_last_of_fat_goes_as_it_is_played() {
+    let left = |share: i64, minutes: i64| {
+        let mut w = World::new(4, 4, 4, 1, celsius(25));
+        subs::add_local(&mut w.subs);
+        let id = subs::fat_id(&w.subs).unwrap();
+        w.set(1, 1, 1, Cell::solid_of(id, 1000, 150, celsius(25), &w.subs));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt(&sim, [1, 1, 1]);
+        rot.advance(&mut sim, 20 * DAY_MS); // In bloom.
+        // Most of it gone, its air fresh: labels and cell alike.
+        let mut w = sim.world.clone();
+        let mut c = *w.get(1, 1, 1);
+        c.solid[VOLATILE].0 = 784_000 * CELL_VOLUME_ML / 1_000_000 * share;
+        c.water.0 /= 100;
+        c.set_temperature(celsius(25), &w.subs);
+        w.set(1, 1, 1, c);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let was = sim.world.get(1, 1, 1).solid[VOLATILE].0;
+        for _ in 0..minutes { for _ in 0..20 { sim.step() } rot.step(&mut sim, 60_000, book::Clock::Local) }
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        let c = sim.world.get(1, 1, 1);
+        (was, c.solid[VOLATILE].0, c.substance)
+    };
+    let (some, wisp) = (left(9_000, 120), left(50, 3));
+    eprintln!("fat's last, µg before, after, and what it is: {some:?} in two hours, {wisp:?} in three minutes");
+    assert!(some.1 < some.0, "{some:?}");
+    assert_eq!((wisp.1, wisp.2), (0, SOIL));
 }
 
 #[test]

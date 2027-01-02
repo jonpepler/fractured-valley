@@ -40,6 +40,10 @@ impl Hasher {
         self.u64(c.substance as u64 | (c.bonds as u64) << 8 | (c.marks() as u64) << 16 | (c.front as u64) << 24 | (c.caught as u64) << 40);
         for m in c.solid { self.u64(m.0 as u64) }
         self.u64(c.water.0 as u64);
+        // Ice only where there is some: a world without ice hashes as it
+        // did before cells held it (its pins hold); any ice adds a step, so
+        // a cell with ice can't hash as one without.
+        if c.ice.0 != 0 { self.u64(c.ice.0 as u64 ^ 0x1ce0_0000_0000_0000) }
         for m in c.gas { self.u64(m.0 as u64) }
         self.u64(c.energy.0 as u64);
         self.u64(c.solid_energy.0 as u64);

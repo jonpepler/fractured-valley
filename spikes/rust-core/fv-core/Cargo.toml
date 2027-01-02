@@ -20,6 +20,9 @@ num-traits = { version = "0.2", default-features = false }
 rustc-hash = "1.1"
 
 [dev-dependencies]
+# Lying snow against 21 recorded winters (tests/snow.rs).
+fv-weather = { path = "../fv-weather" }
+fv-weather-hourly = { path = "../fv-weather-hourly" }
 # Running the same scene on thread pools of different sizes (tests).
 rayon = "1.10"
 

@@ -232,6 +232,25 @@ fn scraps_of_grass_and_thin_films_by_a_fire_are_the_same_on_the_gpu() {
 }
 
 #[test]
+fn a_radioactive_rock_under_ice_is_the_same_on_the_gpu() {
+    // (Its rays pass through the ice, which stops as much as water would.)
+    let make = || {
+        let mut w = fv_core::world::World::new(16, 16, 16, 2, celsius(-5));
+        let subs = w.subs.clone();
+        for z in 0..3 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, Cell::solid_of(STONE, 1000, 0, celsius(-5), &subs)) } } }
+        w.set(8, 8, 3, Cell::solid_of(ORE, 1000, 0, celsius(-5), &subs));
+        for y in 5..12 { for x in 5..12 { if (x, y) != (8, 8) {
+            let mut p = Cell::puddle(80, celsius(-5), &subs);
+            (p.ice, p.water) = (p.water, Mass(0));
+            p.set_temperature(celsius(-5), &subs);
+            w.set(x, y, 3, p);
+        } } }
+        Sim::new(w, Sky::NIGHT)
+    };
+    if let Some(sim) = compare(make, 20) { assert!(sim.world.cells.iter().any(|c| c.ice.0 > 0)) }
+}
+
+#[test]
 fn a_radioactive_rock_is_the_same_on_the_gpu() {
     if let Some(sim) = compare(|| {
         let mut w = World::new(16, 16, 16, 9, celsius(15));
@@ -390,4 +409,165 @@ fn a_box_in_a_valley_sees_the_same_banks_on_the_gpu() {
         w.gen = Some(Box::new(fv_core::world::GenSource::new(g.clone(), corner, Edits::new()).with_box(size)));
         Sim::new(w, Sky { sky_w_m2: 150, ..Sky::NIGHT })
     }, 12);
+}
+
+// ── a window of the levels: a sparse box ─────────────────────────────────
+
+/// The bricks of a full box that hold something light meets, as
+/// `Levels::window_world` holds them: the rest is clear air.
+fn windowed(full: &World) -> World {
+    let mut w = World::new_pool(full.nx, full.ny, full.nz, full.seed, full.ambient);
+    w.subs = full.subs.clone();
+    let brick = |k: [i32; 3]| { let i = full.dense_index(k[0] as usize * 8, k[1] as usize * 8, k[2] as usize * 8); &full.cells[i..i + 512] };
+    let bare = |c: &Cell| c.substance == NONE && !c.has_solid() && c.gas[Gas::Soot as usize].0 == 0 && c.gas[Gas::Droplets as usize].0 == 0;
+    let held = full.index.keys.iter().copied().filter(|&k| !brick(k).iter().all(bare)).collect();
+    w.repool(held, |_, k| brick(k).to_vec());
+    w.tick = full.tick;
+    w.next = Vec::new();
+    w
+}
+
+/// Radiates in a window on the CPU and on the GPU, `ticks` times: the same
+/// cells, tallies and light, all of it. `change` has the full box to change
+/// before each tick (its cells are the last tick's, with those of the
+/// window in place); the window is made from it again.
+struct Pair { full: World, cpu: Light, gpu: Light, sky: Sky, left: usize, stopped: usize, infrared: i64, sets: Vec<usize> }
+impl Pair {
+    fn new(full: World, sky: Sky) -> Pair {
+        let light = || { let mut l = Light::new(0); l.hand_back = Some(Vec::new()); l };
+        Pair { full, cpu: light(), gpu: light(), sky, left: 0, stopped: 0, infrared: 0, sets: Vec::new() }
+    }
+    fn tick(&mut self, g: &mut GpuRadiation) {
+        let t = self.full.tick as usize;
+        let mut a = windowed(&self.full);
+        let mut b = a.clone();
+        assert!(!a.index.full, "a sparse box");
+        for l in [&mut self.cpu, &mut self.gpu] { l.hand_back = Some(Vec::new()) }
+        fv_core::rad::radiate(&mut a, &self.sky, &mut self.cpu);
+        g.radiate(&mut b, &self.sky, &mut self.gpu);
+        if let Some(i) = (0..a.cells.len()).find(|&i| a.cells[i] != b.cells[i]) { panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", a.cells[i], b.cells[i]) }
+        assert_eq!(a.tallies, b.tallies, "tick {t}: tallies");
+        let (cpu, gpu) = (&self.cpu, &self.gpu);
+        same_light(t, cpu, gpu);
+        // (In no order on either side: summed by cell, as the window takes it.)
+        let sums = |l: &Light| { let mut m = std::collections::BTreeMap::new(); for &(d, e) in &l.implicit { *m.entry(d).or_insert(0) += e } m };
+        assert_eq!(sums(cpu), sums(gpu), "tick {t}: what stopped in bricks not held");
+        assert_eq!(cpu.hand_back, gpu.hand_back, "tick {t}: what left by the sides and the floor");
+        assert_eq!(cpu.ir_out_sides, gpu.ir_out_sides, "tick {t}: the infrared that left by the sides and the floor");
+        self.left += cpu.hand_back.as_ref().unwrap().len();
+        self.stopped += cpu.implicit.len();
+        self.infrared += cpu.ir_out_sides;
+        if self.sets.last() != Some(&a.bricks()) { self.sets.push(a.bricks()) }
+        for (s, k) in a.index.keys.iter().enumerate() {
+            let i = self.full.dense_index(k[0] as usize * 8, k[1] as usize * 8, k[2] as usize * 8);
+            self.full.cells[i..i + 512].copy_from_slice(&a.cells[s * 512..(s + 1) * 512]);
+        }
+        self.full.tick += 1;
+    }
+}
+
+/// Soil with grass, hot stones and flames on it, under open air.
+fn hearth(nx: usize, ny: usize, nz: usize, at: [usize; 2]) -> World {
+    let t = celsius(15);
+    let mut w = World::new(nx, ny, nz, 5, t);
+    let subs = w.subs.clone();
+    for y in 0..ny { for x in 0..nx {
+        w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 150, t, &subs));
+        if (x + 2 * y) % 5 == 0 { w.set(x, y, 1, Cell::solid_of(GRASS, 1000, 100, t, &subs)) }
+    } }
+    for y in at[1]..at[1] + 3 { for x in at[0]..at[0] + 3 { w.set(x, y, 1, Cell::solid_of(STONE, 1000, 0, celsius(900), &subs)) } }
+    flames(&mut w, at, 1);
+    w
+}
+
+/// Sooty flames over the hearth, `n` cells high (spent every tick).
+fn flames(w: &mut World, at: [usize; 2], n: usize) {
+    let subs = w.subs.clone();
+    for z in 2..2 + n { for y in at[1]..at[1] + 2 { for x in at[0]..at[0] + 2 {
+        let c = w.get_mut(x, y, z);
+        c.gas[Gas::Soot as usize] = Mass(30 * CELL_VOLUME_ML / 1_000);
+        c.set_temperature(celsius(1_100), &subs);
+        c.flame = joules(20);
+    } } }
+}
+
+/// A window beside a hearth in the late afternoon: most of its bricks clear
+/// air it doesn't hold, sunlight and skylight coming in through them; smoke
+/// takes a few more bricks in for a while, then lets them go with the light
+/// they were last given.
+#[test]
+fn a_sparse_windows_light_is_the_same_on_the_gpu() {
+    let mut p = Pair::new(hearth(40, 32, 32, [18, 14]), Sky::afternoon());
+    let Some(mut g) = need_gpu::need(GpuRadiation::new(&windowed(&p.full))) else { return };
+    let drift = [[2usize, 20, 25], [30, 5, 12], [12, 30, 29]];
+    for t in 0..14 {
+        flames(&mut p.full, [18, 14], 1 + t % 3);
+        if t == 4 { for [x, y, z] in drift { for k in 0..6 { p.full.get_mut(x + k / 3, y, z + k % 3).gas[Gas::Soot as usize] = Mass(8 * CELL_VOLUME_ML) } } }
+        if t == 9 { for [x, y, z] in drift { for k in 0..6 { p.full.get_mut(x + k / 3, y, z + k % 3).gas[Gas::Soot as usize] = Mass(0) } } }
+        p.tick(&mut g);
+    }
+    assert!(p.sets.len() >= 3 && p.sets[1] > p.sets[0], "bricks came and went: {:?}", p.sets);
+    assert!(p.stopped > 0, "the cache still held light for a brick let go");
+}
+
+/// A room of bright stone without all of one side and with a hole in its
+/// floor: light leaves by them, and some goes to and fro between the walls
+/// until it stops in the clear air between them, which the window doesn't hold.
+#[test]
+fn light_leaving_a_window_by_its_sides_and_floor_is_the_same_on_the_gpu() {
+    let t = celsius(15);
+    let mut w = World::new(56, 48, 48, 8, t);
+    w.subs[STONE as usize].optics.albedo[1..].fill(Fraction::from_f64(0.97));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 0, t, &subs);
+    for z in 0..48 { for y in 0..48 { for x in 0..56 {
+        let hole = z == 0 && (20..30).contains(&x) && (20..26).contains(&y);
+        let open = y == 47 && x % 16 < 5;
+        if (x == 0 || x == 55 || y == 0 || y == 47 || z == 0 || z == 47) && !hole && !open { w.set(x, y, z, stone) }
+    } } }
+    flames(&mut w, [10, 10], 3);
+    let mut p = Pair::new(w, Sky::NIGHT);
+    let Some(mut g) = need_gpu::need(GpuRadiation::new(&windowed(&p.full))) else { return };
+    // The list of them too short at first: the tick again with a longer one.
+    g.set_lists(g.scatter_capacity, 5);
+    for t in 0..9 {
+        // (And too little read back of what changed, once: read again.)
+        if t == 5 { g.rec_guess = 100 }
+        flames(&mut p.full, [10, 10], 3);
+        p.tick(&mut g);
+    }
+    eprintln!("{} packets left by the sides and the floor, {} µJ of infrared; {} stopped in bricks not held", p.left, p.infrared, p.stopped);
+    assert!(p.left > 0 && p.infrared > 0 && p.stopped > 0);
+    assert!(g.exit_capacity > 5 && g.again.iter().all(|&n| n > 0), "the list grew to {}, ticks and reads again {:?}", g.exit_capacity, g.again);
+}
+
+/// One window, then another elsewhere of another size, and back, all on the
+/// same buffers and kernels, larger when they must be.
+#[test]
+fn a_window_that_moves_and_grows_is_the_same_on_the_gpu() {
+    let mut here = Pair::new(hearth(24, 24, 24, [10, 10]), Sky::moon());
+    let mut there = Pair::new(hearth(48, 32, 24, [30, 9]), Sky::afternoon());
+    let Some(mut g) = need_gpu::need(GpuRadiation::new(&windowed(&here.full))) else { return };
+    for (k, ticks) in [(0, 5), (1, 6), (0, 6), (1, 3)] {
+        let p = if k == 0 { &mut here } else { &mut there };
+        g.forget_steady();
+        for _ in 0..ticks {
+            flames(&mut p.full, if k == 0 { [10, 10] } else { [30, 9] }, 2);
+            p.tick(&mut g);
+        }
+    }
+    // A whole box after them.
+    let mut a = hearth(16, 16, 16, [6, 6]);
+    let mut b = a.clone();
+    let (mut la, mut lb) = (Light::new(0), Light::new(0));
+    for t in 0..5 {
+        for w in [&mut a, &mut b] { flames(w, [6, 6], 2) }
+        fv_core::rad::radiate(&mut a, &Sky::afternoon(), &mut la);
+        g.radiate(&mut b, &Sky::afternoon(), &mut lb);
+        assert!(a.cells == b.cells, "whole box, tick {t}: cells");
+        assert_eq!(a.tallies, b.tallies, "whole box, tick {t}: tallies");
+        same_light(t, &la, &lb);
+        assert!(lb.implicit.is_empty() && lb.hand_back.is_none());
+        for w in [&mut a, &mut b] { w.tick += 1; w.tallies.fill(Default::default()) }
+    }
 }

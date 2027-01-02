@@ -10,6 +10,8 @@ fv-core = { path = "../fv-core" }
 # The days it rots through (plain data, no dependencies).
 fv-weather = { path = "../fv-weather" }
 fv-draw = { path = "../fv-draw" }
+# The paces a body rots at, which the wildlife uses too.
+fv-rot-rates = { path = "../fv-rot-rates" }
 libm = "0.2"
 
 [features]

@@ -17,6 +17,10 @@ bytemuck = { version = "1", features = ["derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4"
 
+# A page has no std::time::Instant.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1"
+
 [dev-dependencies]
 fv-core = { path = "../fv-core" }
 # examples/bench: the valley's crib scene, and CPU thread pools of each size.

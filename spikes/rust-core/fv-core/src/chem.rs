@@ -176,11 +176,12 @@ pub fn stomatal_um_s(st: Stomata, daylight_w_m2: i64) -> i64 {
 /// picture, as Penman–Monteith). The wet surface's rate stays an upper
 /// bound: it stands for the blades' boundary layer, ~100 times as
 /// conductive as open stomata.
-fn transpiration(c: &Cell, subs: &[Substance], t: &Tables, ts: Temperature, ml: i64, free: Mass, g_um_s: i64) -> Mass {
+/// `water` is the cell's liquid water, or its ice as that sublimates.
+fn transpiration(c: &Cell, water: Mass, subs: &[Substance], t: &Tables, ts: Temperature, ml: i64, free: Mass, g_um_s: i64) -> Mass {
     let s = &subs[c.substance as usize];
     let tissue = (c.solid_mass().0 as i128 * s.typical_moisture as i128 / 1_000) as i64;
-    if (c.water.0 as i128) * 1_000 < tissue as i128 * TURGID_PERMILLE as i128 { return free }
-    let surface = free.0.min((c.water.0 - tissue).max(0));
+    if (water.0 as i128) * 1_000 < tissue as i128 * TURGID_PERMILLE as i128 { return free }
+    let surface = free.0.min((water.0 - tissue).max(0));
     // Air swept through the open stomata in a tick, µL: µm/s × mm² × ms / 10⁶.
     let swept_ul = g_um_s as i128 * c.inner_surface_mm2(subs) as i128 * TICK.0 as i128 / 1_000_000;
     let air = c.gas[Gas::Vapour as usize].0 as i128 * 1_000 / ml.max(1) as i128; // µg/L
@@ -256,13 +257,13 @@ pub fn react_in(world: &mut World, vel: &dyn crate::transport::FaceVelocity) {
 }
 
 /// Whether `react_cell` would leave this cell exactly as it is: air with no
-/// solid, water or leftover solid heat, nothing that burns (fuel gas,
+/// solid, water, ice or leftover solid heat, nothing that burns (fuel gas,
 /// soot), no drops, not lit, and no more vapour than it holds at its
 /// temperature (so no mist forms). Every step of the reaction needs one of
 /// those, so for such a cell they all do nothing, and skipping them gives
 /// the same bits. Most of the box is air like this.
 fn inert_air(c: &Cell, subs: &[Substance], t: &Tables) -> bool {
-    if c.substance != NONE || c.lit || c.solid_mass().0 != 0 || c.water.0 != 0 || c.solid_energy.0 != 0 { return false }
+    if c.substance != NONE || c.lit || c.solid_mass().0 != 0 || c.water.0 != 0 || c.ice.0 != 0 || c.solid_energy.0 != 0 { return false }
     if c.gas[Gas::Fuel as usize].0 != 0 || c.gas[Gas::Soot as usize].0 != 0 || c.gas[Gas::Droplets as usize].0 != 0 { return false }
     let ml = c.gas_volume_ml(subs);
     if ml <= 0 { return false }
@@ -592,10 +593,13 @@ fn solid_to_gas(c: &mut Cell, subs: &[Substance], m: Mass, sh: SpecificHeat, t: 
 /// the energy of water it no longer held and heated (a wet log's surface
 /// at 635 °C while its core boiled), and the boiling store fell below
 /// 100 °C. Call before `water` changes.
-fn water_moves(c: &mut Cell, subs: &[Substance], dm: Mass, skin: bool) {
+fn water_moves(c: &mut Cell, subs: &[Substance], dm: Mass, skin: bool) { moves(c, subs, dm, skin, WATER_SPECIFIC_HEAT) }
+
+/// [`water_moves`] for matter of specific heat `sh` (ice: [`ICE_SPECIFIC_HEAT`]).
+fn moves(c: &mut Cell, subs: &[Substance], dm: Mass, skin: bool, sh: SpecificHeat) {
     let (cs, ct) = (c.skin_capacity(subs).0, c.solid_capacity(subs).0);
     if cs <= 0 || ct <= 0 || dm.0 == 0 { return }
-    let water = dm * WATER_SPECIFIC_HEAT;
+    let water = dm * sh;
     // The other store's share of this water's capacity, at its temperature.
     let q = if skin {
         let e = water * c.solid_temperature(subs);
@@ -617,6 +621,88 @@ fn boil_from_core(c: &mut Cell, subs: &[Substance], dm: Mass, t: Temperature) {
     c.gas[Gas::Vapour as usize] += dm;
     c.solid_energy -= e;
     c.energy += e;
+}
+
+/// Ice melts at 0 °C.
+pub const MELT: Temperature = Temperature(273_150);
+/// Nothing freezes in a store colder than this: below 113.04 K water's heat
+/// (c_w·T) is less than its ice's with what freezing books as chemical energy,
+/// so it would take heat, down past 0 K. (No store gets so cold but by some
+/// other fault.)
+pub const FREEZES_ABOVE: Temperature = Temperature(114_000);
+
+/// `dm` of a cell's water freezes (negative: `−dm` of its ice melts) in the
+/// store `skin` names. Water and ice are spread through the solid as
+/// `water_moves` has it, so the capacity freezing takes away (c_w − c_ice
+/// a µg) comes off the surface layer and the core in the solid's own
+/// proportion: the other store's share of it moves to this store with its
+/// heat at its own temperature, and that store's temperature doesn't move.
+/// This store pays the ice's chemical energy ([`ice_chemical`]), which
+/// leaves it L_f a µg warmer at 0 °C than the water's sensible heat alone:
+/// the latent heat of freezing. The books are exact by construction.
+pub fn freeze(c: &mut Cell, subs: &[Substance], dm: Mass, skin: bool) {
+    if dm.0 == 0 { return }
+    let (cs, ct) = (c.skin_capacity(subs).0, c.solid_capacity(subs).0);
+    let lost = dm * SpecificHeat(WATER_SPECIFIC_HEAT.0 - ICE_SPECIFIC_HEAT.0);
+    let k = ice_chemical(c.ice + dm) - ice_chemical(c.ice);
+    if cs > 0 && ct > 0 {
+        if skin {
+            let q = Energy(mul_div((lost * c.solid_temperature(subs)).0, ct - cs, ct) as i64);
+            c.solid_energy -= q;
+            c.skin += q - k;
+        } else {
+            let q = Energy(mul_div((lost * c.surface_temperature(subs)).0, cs, ct) as i64);
+            c.skin -= q;
+            c.solid_energy += q - k;
+        }
+    } else {
+        c.solid_energy -= k;
+    }
+    c.water -= dm;
+    c.ice += dm;
+}
+
+/// Water freezes in a store below 0 °C and ice melts in one above it, each
+/// toward 0 °C and never past it: the store holds at 0 °C while the latent
+/// heat is paid (the enthalpy method, as Voller & Cross 1981, within a
+/// cell; no supercooling). The surface layer first, then the core (all of
+/// the solid without a surface layer); the surface's own share of the
+/// water or ice is what it can freeze or melt.
+pub fn freeze_and_melt(c: &mut Cell, subs: &[Substance]) {
+    if c.water.0 == 0 && c.ice.0 == 0 { return }
+    // Nearly every wet cell, nearly always: no ice, and both stores at 0 °C
+    // or above (E ≥ C·T_melt, without the division a temperature takes).
+    if c.ice.0 == 0 {
+        let ct = c.solid_capacity(subs).0;
+        let cs = c.skin_capacity(subs).0;
+        let warm = |e: Energy, cap: i64| e.0 as i128 * 1_000_000 >= cap as i128 * MELT.0 as i128;
+        if cs >= 0 && ct > cs && warm(c.skin, cs) && warm(c.solid_energy, ct - cs) { return }
+    }
+    for skin in [true, false] {
+        let (cs, ct) = (c.skin_capacity(subs).0, c.solid_capacity(subs).0);
+        if skin && cs <= 0 { continue }
+        let t_of = |d: &Cell| if skin { d.surface_temperature(subs) } else { d.solid_temperature(subs) };
+        let t0 = t_of(c);
+        let cap = if skin { cs } else { ct - cs.max(0) };
+        // L_f a µg: the store's heat beyond 0 °C over it is about what freezes or melts.
+        let guess = (HeatCapacity(cap) * Temperature((MELT.0 - t0.0).abs())).0 / LATENT_HEAT_FUSION.0.max(1);
+        let share = |m: i64| if skin { mul_div(m, cs, ct.max(1)) as i64 } else { m };
+        if t0 < MELT && t0 > FREEZES_ABOVE && c.water.0 > 0 {
+            let most = share(c.water.0).max(1).min(c.water.0);
+            // (Freezing gives up latent heat, so it never cools a store.)
+            let ok = |m: i64| { let mut d = *c; freeze(&mut d, subs, Mass(m), skin); let t = t_of(&d); t <= MELT && t >= t0 };
+            let g = guess.clamp(0, most);
+            let dm = if ok(g) && (g == most || !ok(g + 1)) { g } else { largest(most, ok) };
+            freeze(c, subs, Mass(dm), skin);
+        } else if t0 > MELT && c.ice.0 > 0 {
+            let most = share(c.ice.0).max(1).min(c.ice.0);
+            // (Melting takes latent heat: it never warms a store.)
+            let ok = |m: i64| { let mut d = *c; freeze(&mut d, subs, Mass(-m), skin); let t = t_of(&d); t >= MELT && t <= t0 };
+            let g = guess.clamp(0, most);
+            let dm = if ok(g) && (g == most || !ok(g + 1)) { g } else { largest(most, ok) };
+            freeze(c, subs, Mass(-dm), skin);
+        }
+    }
 }
 
 /// The largest `m` in `0..=hi` for which `ok(m)` holds, given that it holds
@@ -655,10 +741,10 @@ fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     // boiled (bug 35). The spare heat leaves with the vapour (hotter steam).
     let vap_pay = LATENT_HEAT_VAPOUR.0 + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 * ts.0.max(0) + 999_999) / 1_000_000;
     let pay = vap_pay.max((WATER_SPECIFIC_HEAT.0 * ts.0.max(0) + 999_999) / 1_000_000);
-    // When the last of water that owns its whole store (no solid) leaves,
+    // When the last of water that owns its whole store (no solid, no ice) leaves,
     // all of the store goes with it: the per-µg floor of the cap below left
     // one microgram holding the rest of a boiled puddle's heat (bug 35).
-    let all = c.solid_mass().0 == 0 && dm >= c.water && store.max(0) >= c.water.0.saturating_mul(vap_pay);
+    let all = c.solid_mass().0 == 0 && c.ice.0 == 0 && dm >= c.water && store.max(0) >= c.water.0.saturating_mul(vap_pay);
     let dm = if all { c.water } else { dm.min(Mass(store.max(0) / pay)) };
     if dm.0 <= 0 { return }
     water_moves(c, subs, dm, true);
@@ -670,6 +756,24 @@ fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     *c.surface_store(subs) -= e;
     c.energy += e;
     c.water -= dm;
+    c.gas[Gas::Vapour as usize] += dm;
+}
+
+/// Ice leaves the solid as vapour at the surface's temperature
+/// (sublimation), as [`evaporate`]: the store pays the vapour's heat and
+/// L₀, and the ice's chemical energy ([`ice_chemical`]) comes back to it,
+/// so sublimating takes L_v + L_f a µg, by construction.
+fn sublimate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
+    let store = surface_now(c, subs);
+    let pay = LATENT_HEAT_VAPOUR.0 - ICE_CHEMICAL_FLOOR + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 * ts.0.max(0) + 999_999) / 1_000_000;
+    let dm = dm.min(Mass(store.max(0) / pay.max(1))).min(c.ice);
+    if dm.0 <= 0 { return }
+    moves(c, subs, dm, true, ICE_SPECIFIC_HEAT);
+    let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * ts + dm * LATENT_HEAT_VAPOUR;
+    let back = ice_chemical(c.ice) - ice_chemical(c.ice - dm);
+    *c.surface_store(subs) -= e - back;
+    c.energy += e;
+    c.ice -= dm;
     c.gas[Gas::Vapour as usize] += dm;
 }
 
@@ -851,7 +955,7 @@ pub fn burn_faces(w: &World, near: &[bool], b: usize, l: usize, t: &Tables) -> C
     if me == Beside::Closed { return c }
     let (ox, oy, oz) = w.brick_origin(b);
     let (lx, ly, lz) = World::local_xyz(l);
-    let core_before = { let mut d = c; d.water = Mass(0); d.core_capacity(subs) };
+    let core_before = { let mut d = c; d.water = Mass(0); d.ice = Mass(0); d.core_capacity(subs) };
     let mut lost = 0;
     for k in 0..6 {
         let mut q = [(ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64];
@@ -885,7 +989,7 @@ pub fn burn_faces(w: &World, near: &[bool], b: usize, l: usize, t: &Tables) -> C
     if lost > 0 {
         // As `react_cell`: the core gives up the heat of what it no longer
         // holds to the surface, at the temperature it had before it shrank.
-        let core_after = { let mut d = c; d.water = Mass(0); d.core_capacity(subs) };
+        let core_after = { let mut d = c; d.water = Mass(0); d.ice = Mass(0); d.core_capacity(subs) };
         if core_after < core_before && c.core_capacity(subs).0 > 0 {
             let shed = core_before - core_after;
             let moved = shed * (c.solid_energy / (c.core_capacity(subs) + shed));
@@ -982,7 +1086,7 @@ pub fn touches_ignition(world: &World, p: [i64; 3]) -> bool {
 pub fn react_cell_beside(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64, touched: bool) -> Cell {
     // The core's capacity without its water (water is booked between the
     // surface and the core as it goes: `water_moves`).
-    let dry_core = |c: &Cell| { let mut d = *c; d.water = Mass(0); d.core_capacity(subs) };
+    let dry_core = |c: &Cell| { let mut d = *c; d.water = Mass(0); d.ice = Mass(0); d.core_capacity(subs) };
     let core_before = dry_core(&c);
     let mut c = react_inner(c, subs, t, ambient, reach, wind, daylight, touched);
     // Matter leaves from the surface, but a burning solid shrinks as a
@@ -1082,7 +1186,9 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         c.solid_energy += q;
         c.skin -= q;
     }
-    if ml <= 0 { return c }
+    // (No room for gas, as in a pond's full cell: nothing evaporates, but
+    // its water freezes and melts all the same.)
+    if ml <= 0 { freeze_and_melt(&mut c, subs); return c }
 
     // ── water ──────────────────────────────────────────────────────────────
     // Water leaving the solid takes its latent heat from the solid: above
@@ -1147,6 +1253,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // already has; faster for fine fuel (more surface). A living leaf's
     // stomata hold its tissue water back (`transpiration`).
     let sat = t.saturated_at(ts).saturating_mul(ml) / 1_000;
+    let sat_ice = |ts: Temperature| t.saturated_over_ice_at(ts).saturating_mul(ml) / 1_000;
     // (At or above boiling, the boiling step above has already done this.)
     if c.water.0 > 0 && ts < BOIL && c.gas[vap].0 < sat && !(s.hide.present() && !c.open_water()) {
         let room = sat - c.gas[vap].0;
@@ -1166,7 +1273,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             let free = Mass((room as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64);
             // A living leaf's stomata hold back its tissue water (dead or
             // unmarked tissue has none: soaked straw dries freely).
-            if c.living && s.stomata.present() { transpiration(&c, subs, t, ts, ml, free, stomatal_um_s(s.stomata, daylight)) } else { free }
+            if c.living && s.stomata.present() { transpiration(&c, c.water, subs, t, ts, ml, free, stomatal_um_s(s.stomata, daylight)) } else { free }
         }.min(held).min(c.water);
         // Never past equilibrium: evaporating cools the surface, and a
         // cooler surface holds less vapour. The room above is the surface's
@@ -1175,16 +1282,19 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         let rests = |m: i64| { let mut d = c; evaporate(&mut d, subs, Mass(m), ts); d.gas[vap].0 <= t.saturated_at(d.surface_temperature(subs)).saturating_mul(ml) / 1_000 };
         let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         evaporate(&mut c, subs, dm, ts);
-    } else if ts < BOIL && c.gas[vap].0 > sat && (c.open_water() || c.solid_mass().0 > 0) {
+    } else if ts < BOIL && c.gas[vap].0 > (if ts < MELT { sat_ice(ts) } else { sat }) && (c.open_water() || c.solid_mass().0 > 0) {
         // Dew, the same law run backwards: a surface colder than the air's
         // dew point (on a clear night, grass blades chilled by radiating to
         // the cold sky) holds less vapour than the air brings, and the rest
-        // condenses on it, giving up its latent heat there.
-        let excess = c.gas[vap].0 - sat;
+        // condenses on it, giving up its latent heat there. On a surface
+        // below 0 °C it settles as frost, from air short of saturation over
+        // water but not over ice: `freeze_and_melt`, below, freezes it in the
+        // same step, so the surface takes L_v and L_f, as ice from vapour gives.
+        let excess = c.gas[vap].0 - sat_ice(ts);
         let speed = s.surface_per_volume.min(FINE_SIGMA).max(1);
         let dm = if c.open_water() {
             let air = c.gas[vap].0 as i128 * 1_000 / ml as i128;
-            let sat_l = t.saturated_at(ts) as i128;
+            let sat_l = t.saturated_over_ice_at(ts) as i128;
             Mass((((air - sat_l).max(0) * water_swept_ul(wind) as i128 + 500_000) / 1_000_000) as i64)
         } else if c.opaque(subs) {
             // Pore gas touches its pore walls everywhere, not just the σ of
@@ -1200,15 +1310,40 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         }.min(Mass(excess));
         // No more than the pores (or, for open water, the cell) have room
         // for: a pore can't hold more water than its volume.
-        let dm = dm.min(Mass((c.water_capacity(subs).0 - c.water.0).max(0)));
+        let dm = dm.min(Mass((c.water_capacity(subs).0 - c.water.0 - c.ice.0).max(0)));
         // Never past equilibrium: dew gives its latent heat to the surface,
         // and a warmer surface holds more vapour.
-        let rests = |m: i64| { let mut d = c; condense(&mut d, subs, Mass(m)); d.gas[vap].0 >= t.saturated_at(d.surface_temperature(subs)).saturating_mul(ml) / 1_000 };
+        let rests = |m: i64| { let mut d = c; condense(&mut d, subs, Mass(m)); d.gas[vap].0 >= sat_ice(d.surface_temperature(subs)) };
         let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         condense(&mut c, subs, dm);
     }
-    // Open water that has all gone leaves its last heat in the air.
-    if c.substance == NONE && c.water.0 == 0 && c.solid_mass().0 == 0 && c.solid_energy.0 != 0 {
+    // Ice with no liquid water beside it, in air short of vapour, sublimates
+    // (the snow and frost of a dry, cold, sunny day), as water evaporates,
+    // but toward what ice holds in the air on it (a hide's not, as its water;
+    // a living leaf's tissue ice through its stomata, as its water).
+    // (Its own `ti`: the mist step below reads `ts` from before evaporation.)
+    let ti = if c.water.0 == 0 && c.ice.0 > 0 && !(s.hide.present() && !c.open_water()) { c.surface_temperature(subs) } else { MELT };
+    let sat = if ti < MELT { sat_ice(ti) } else { 0 };
+    if ti < MELT && c.gas[vap].0 < sat {
+        let room = sat - c.gas[vap].0;
+        let skin_cap = c.skin_capacity(subs);
+        let held = if skin_cap.0 > 0 { Mass((c.ice.0 as i128 * skin_cap.0 as i128 / c.solid_capacity(subs).0.max(1) as i128) as i64).max(Mass(1)) } else { c.ice };
+        let dm = if c.solid_mass().0 == 0 {
+            let air = c.gas[vap].0 as i128 * 1_000 / ml as i128;
+            Mass((((t.saturated_over_ice_at(ti) as i128 - air).max(0) * water_swept_ul(wind) as i128 + 500_000) / 1_000_000) as i64).min(Mass(room))
+        } else {
+            let speed = s.surface_per_volume.min(FINE_SIGMA).max(1);
+            let free = Mass((room as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64);
+            if c.living && s.stomata.present() { transpiration(&c, c.ice, subs, t, ti, ml, free, stomatal_um_s(s.stomata, daylight)) } else { free }
+        }.min(held).min(c.ice);
+        let rests = |m: i64| { let mut d = c; sublimate(&mut d, subs, Mass(m), ti); d.gas[vap].0 <= sat_ice(d.surface_temperature(subs)) };
+        let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
+        sublimate(&mut c, subs, dm, ti);
+    }
+    freeze_and_melt(&mut c, subs);
+    // Open water that has all gone leaves its last heat in the air (not
+    // while ice is left: its heat is in the same store).
+    if c.substance == NONE && c.water.0 == 0 && c.ice.0 == 0 && c.solid_mass().0 == 0 && c.solid_energy.0 != 0 {
         c.energy += c.solid_energy;
         c.solid_energy = Energy::ZERO;
     }
@@ -1250,11 +1385,12 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // there (WO25: in a full grass cell on a clear night the air cools to
     // the blades and its vapour turns to mist among them, not dew on them).
     // They join the solid's water with their heat, no latent: they are
-    // liquid already.
-    if c.gas[drops].0 > 0 && c.solid_mass().0 > 0 && c.permeable(subs) {
+    // liquid already. (Not on blades above boiling: a drop never wets those, its steam keeps it
+    // off, and it dries in the air. Twigs that fell at 900 °C into misty air held liquid at 900 °C.)
+    if c.gas[drops].0 > 0 && c.solid_mass().0 > 0 && c.permeable(subs) && c.surface_temperature(subs) <= BOIL {
         let up = c.inner_surface_mm2(subs) / 4;
         let dm = (c.gas[drops].0 as i128 * DROP_FALL_UM_S as i128 * up as i128 * TICK.0 as i128 / (ml.max(1) as i128 * 1_000_000_000)) as i64;
-        let dm = dm.min(c.gas[drops].0).min((c.water_capacity(subs).0 - c.water.0).max(0));
+        let dm = dm.min(c.gas[drops].0).min((c.water_capacity(subs).0 - c.water.0 - c.ice.0).max(0));
         if dm > 0 {
             water_moves(&mut c, subs, Mass(-dm), true);
             let e = (Mass(dm) * GAS_SPECIFIC_HEAT[drops]) * c.gas_temperature();

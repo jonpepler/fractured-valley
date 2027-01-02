@@ -107,6 +107,72 @@ fn cell_at(sim: &Sim, bytes: &[u8], at: [usize; 3]) -> usize {
     found[0]
 }
 
+/// [`small_box`]'s floor and pool on a −5 °C day, frost on grass beside it: a
+/// checkpoint with ice in it (`FVRI`), some of its cells with ice and some not.
+fn frozen_box() -> Sim {
+    let t = celsius(-5);
+    let mut w = World::new(8, 8, 8, 3, t);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    for z in 0..2 { for y in 0..8 { for x in 0..8 { w.set(x, y, z, stone) } } }
+    for y in 2..6 { for x in 2..6 { w.set(x, y, 2, Cell::puddle(60, celsius(-1), &subs)) } }
+    w.set(7, 7, 2, Cell::solid_of(GRASS, 1000, 900, t, &subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    for _ in 0..3 { sim.step() }
+    assert!(sim.world.cells.iter().any(|c| c.ice.0 > 0 && c.water.0 > 0));
+    sim
+}
+
+/// The same on a sparse pool, part of it kept (`FVSI`).
+fn frozen_sparse() -> Sim {
+    let t = celsius(-5);
+    let mut sim = Sim::new(World::new(64, 16, 16, 3, t), Sky::NIGHT);
+    let subs = sim.world.subs.clone();
+    let mut soil = Cell::solid_of(SOIL, 1000, 100, t, &subs);
+    for _ in 0..40 { fv_core::chem::freeze_and_melt(&mut soil, &subs) }
+    for y in 0..16 { for x in 0..64 { sim.world.set(x, y, 0, soil) } }
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+    let start: Vec<bool> = sim.world.index.keys.iter().map(|k| k[0] >= 2).collect();
+    sim.enable_levels(Params { sparse: true, ..Params::default() }, &start);
+    for _ in 0..5 { sim.step() }
+    assert!(!sim.world.kept.is_empty());
+    sim
+}
+
+/// [`refined`] with ice in the pores of some of its resident ground, so in
+/// the edits its checkpoint holds them as (`gen`'s `FVR2` regions).
+fn frozen_refined() -> Sim {
+    let mut sim = refined();
+    let subs = sim.world.subs.clone();
+    let mut left = 40;
+    for c in sim.world.cells.iter_mut().filter(|c| c.substance == SOIL && c.water.0 > 0) {
+        if left == 0 { break }
+        left -= 1;
+        (c.ice, c.water) = (c.water, Mass(0));
+        c.set_temperature(celsius(-2), &subs);
+    }
+    assert_eq!(left, 0);
+    sim
+}
+
+/// [`small_box`], 2 × 2 bricks of it, with snow lying on it of three kinds
+/// (untrodden, trodden, and none where nothing lies open): section `SNO1`.
+fn snowy() -> Sim {
+    use fv_core::snow::{Block, Snow};
+    let mut w = World::new(16, 16, 8, 3, celsius(-5));
+    let subs = w.subs.clone();
+    for y in 0..16 { for x in 0..16 { w.set(x, y, 0, Cell::solid_of(STONE, 1000, 0, celsius(-5), &subs)) } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut l = Snow::over(&sim.world);
+    l.step(&Block { ms: 10_800_000, air: celsius(-5), vapour_ug_per_l: 2_000, wind_mm_s: 3_000, snow_um: 9_000, ground: celsius(1), ground_g: 2_000, ..Block::default() }, &mut sim.books);
+    assert!(l.tread(3, 3, 40_000) && l.tread(12, 12, 20_000));
+    l.set_open(12, 2, 0, &mut sim.books);
+    sim.snow = Some(Box::new(l));
+    for _ in 0..3 { sim.step() }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    sim
+}
+
 /// The generator: small lake tiles, so a flipped parameter costs little
 /// to generate afresh.
 fn gen() -> Generator { Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() }) }
@@ -312,7 +378,7 @@ fn positions(len: usize, all: bool) -> Vec<usize> {
 
 /// The sections a checkpoint may end before (each optional, after the
 /// next piece id).
-const OPTIONAL: [&[u8; 4]; 9] = [b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"LVL1"];
+const OPTIONAL: [&[u8; 4]; 11] = [b"CSP1", b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"SNO1", b"EXT1", b"CFK1", b"LVL1"];
 
 /// `bytes` cut at `n`, its declared length (bytes 4..12) made `n` if
 /// `relength` (and the cut holds it): so a reader meets the cut, where the
@@ -484,6 +550,10 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     let b = checkpoint::export(&f);
     let at = cell_at(&f, &b, [3, 3, 3]);
     fuzz("a bed of grass alight", &f, false, Some(spread(b.len(), 200).into_iter().chain(at..at + 12).collect()), Some(spread(b.len(), 400).into_iter().chain(at..at + 120).collect()), 200);
+    // (Cells a body fills: the upper half of the marks byte.)
+    let mut f = small_box();
+    for z in 0..f.world.nz { f.world.fill([3, 3, z], 15 - z as u8 % 4) }
+    fuzz("a small box with somebody in it", &f, true, None, None, 5_000);
     let g = generated();
     assert!(g.levels.is_some() && g.world.gen.is_some(), "a generated world on two levels");
     fuzz("a generated world", &g, true, None, None, 2_000);
@@ -559,7 +629,96 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     let q = sparse_plain();
     let n = checkpoint::export(&q).len();
     fuzz("a sparse pool, not generated", &q, false, Some(spread(n, 400)), Some(positions(n, false)), 200);
+    // (Ice in a whole box, in a sparse pool's kept bricks, and in a
+    // generated world's edits.)
+    fuzz("a frozen box", &frozen_box(), true, None, None, 2_000);
+    // (Lying snow: every cut and every bit of its section.)
+    let b = checkpoint::export(&snowy());
+    let at = find(&b, b"SNO1", 0).expect("lying snow");
+    fuzz("a box with snow lying", &snowy(), false, Some((at..b.len()).collect()), Some((at..b.len()).collect()), 200);
+    for (name, sim, tags) in [("a frozen sparse pool", frozen_sparse(), [b"FVSI", b"FVSI"]), ("a generated world with frozen ground", frozen_refined(), [b"FVSA", b"FVR2"])] {
+        let b = checkpoint::export(&sim);
+        assert!(&b[..4] == tags[0] && find(&b, tags[1], 0).is_some(), "{name}: {:?}", String::from_utf8_lossy(&b[..4]));
+        let at = find(&b, tags[1], 0).unwrap();
+        fuzz(name, &sim, false, Some(spread(b.len(), 200)), Some((0..40).chain(at..(at + 400).min(b.len())).chain(spread(b.len(), 800)).collect()), 100);
+    }
     let _ = std::panic::take_hook();
+}
+
+/// A region's tag and what its cells hold must agree, and a cell marked as
+/// holding ice must hold some.
+#[test]
+fn ice_that_doesnt_match_its_tag_is_refused() {
+    let b = checkpoint::export(&frozen_refined());
+    let at = find(&b, b"FVR2", 0).expect("a region with ice");
+    let mut c = b.clone();
+    c[at + 3] = b'1';
+    refused_bytes(&c, "ice in a region whose tag says it holds none");
+    let b = checkpoint::export(&refined());
+    let at = find(&b, b"FVR1", 0).expect("a region without");
+    let mut c = b.clone();
+    c[at + 3] = b'2';
+    refused_bytes(&c, "no ice in a region whose tag says it holds some");
+    let sim = frozen_box();
+    let b = checkpoint::export(&sim);
+    let ice = sim.world.cells.iter().find(|c| c.ice.0 > 0).unwrap().ice.0.to_le_bytes();
+    let at = find(&b, &ice, 0).unwrap();
+    let mut c = b.clone();
+    c[at..at + 8].fill(0);
+    refused_bytes(&c, "a cell marked as holding ice, with none");
+}
+
+/// A cell's bonds take three bits. Another of the byte's bits set (one damaged bit in a save without
+/// ice) was kept, and the next save with ice in it read that cell's oxygen as ice, and opened.
+#[test]
+fn a_stray_bit_beside_a_cells_bonds_is_refused_and_never_written() {
+    let mut sim = frozen_box();
+    let sims = [frozen_box(), small_box()];
+    for s in &sims {
+        let b = checkpoint::export(s);
+        // The first cell with a solid: its stuff, its bonds, its marks, and then its front and what it caught with (none).
+        let c = s.world.cells.iter().find(|c| c.substance == STONE).unwrap();
+        let ice = if c.ice.0 > 0 { 1 << 7 } else { 0 };
+        let mut pat = vec![c.substance, c.bonds | ice, c.marks(), 0, 0, 0, 0];
+        pat.extend(c.solid.iter().flat_map(|m| m.0.to_le_bytes()));
+        let at = find(&b, &pat, 0).unwrap() + 1;
+        for bit in 3..7 { let mut d = b.clone(); d[at] |= 1 << bit; refused_bytes(&d, "bonded in a way there isn't"); }
+        if b[..4] == *b"FVRD" { let mut d = b.clone(); d[at] |= 1 << 7; refused_bytes(&d, "bonded in a way there isn't"); }
+    }
+    let i = sim.world.cells.iter().position(|c| c.ice.0 == 0 && c.substance == NONE).unwrap();
+    sim.world.cells[i].bonds = 1 << 7;
+    let back = checkpoint::try_import(&checkpoint::export(&sim)).unwrap();
+    assert_eq!((back.energy_gap(), back.mass_gap()), (0, 0));
+}
+
+/// Lying snow that can't be, or bytes that lay it otherwise than the writer
+/// would, are refused by name.
+#[test]
+fn snow_that_cannot_lie_is_refused() {
+    let b = checkpoint::export(&snowy());
+    let at = find(&b, b"SNO1", 0).unwrap() + 4;
+    // The size (two words), the kinds, four sums of 16 bytes, then each kind:
+    // six words (ice, water, heat, depth, albedo, footprint) and a crust byte.
+    let (kinds, first) = (at + 16, at + 24 + 64);
+    let n = u64::from_le_bytes(b[kinds..kinds + 8].try_into().unwrap()) as usize;
+    assert_eq!(n, 3);
+    let runs = first + n * 49;
+    let word = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    assert!(word(first) > 0 && word(first + 24) > 0, "ice, and a depth");
+    let edit = |at: usize, v: i64| { let mut c = b.clone(); c[at..at + 8].copy_from_slice(&v.to_le_bytes()); c };
+    let cant = "lying snow that can't be";
+    for (c, why) in [
+        (edit(at, 3), "not the box's 2 × 2"), (edit(at, 1 << 40), "not the box's 2 × 2"), (edit(kinds, 0), "kinds of lying snow"), (edit(kinds, 1 << 50), "kinds of lying snow"),
+        // Ice, water, heat, depth, whiteness and footprint, each past its bounds.
+        (edit(first, -1), cant), (edit(first, 0), cant), (edit(first, i64::MIN), cant), (edit(first, i64::MAX), cant), (edit(first + 8, 1 << 53), cant), (edit(first + 24, 1), cant), (edit(first + 8, 1 << 30), cant),
+        (edit(first + 16, -1), cant), (edit(first + 16, word(first + 16) / 10 * 11), cant), (edit(first + 24, -1), cant),
+        (edit(first + 24, 1 << 62), cant), (edit(first + 32, 1_000_001), cant), (edit(first + 40, word(first + 24) + 1), cant),
+        // The sums: what fell, and what drained.
+        (edit(at + 24, -12_345), "isn't what fell"), (edit(at + 24 + 32, 5), "isn't what fell"),
+        (edit(runs, 0), "don't cover the box"), (edit(runs, 1 << 50), "runs of snowy columns"),
+        (splice(&b, first + 48, 1, &[2]), "a crust"), (splice(&b, runs + 8, 4, &5u32.to_le_bytes()), "out of bounds"),
+        (splice(&b, runs + 12, 2, &9u16.to_le_bytes()), "out of bounds"), (splice(&b, runs + 14, 1, &[65]), "out of bounds"),
+    ] { refused_bytes(&c, why) }
 }
 
 /// The sleeping plank's box with every other optional section a whole
@@ -1173,7 +1332,7 @@ fn section_tags_have_checked_readers() {
     let unread: Vec<_> = written.difference(&read).collect();
     assert!(unread.is_empty(), "section tags written with no checked reader: {unread:?}");
     // In the checkpoints the sweep and the section cases take apart.
-    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting(), unlevelled(), purse()].iter().map(checkpoint::export).collect();
+    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting(), unlevelled(), frozen_box(), frozen_sparse(), snowy(), purse()].iter().map(checkpoint::export).collect();
     let uncovered: Vec<_> = written.iter().filter(|t| !worlds.iter().any(|b| find(b, t.as_bytes(), 0).is_some())).collect();
     assert!(uncovered.is_empty(), "section tags no fuzz case's checkpoint holds: {uncovered:?}");
     // A generated world's save (gen.rs) ends with its ground's hash, read

@@ -471,7 +471,7 @@ fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> V
         mist: c.gas[Gas::Droplets as usize].0 as f32 / 1000.0 / ml * 1000.0,
         temp_c: c.temperature(subs).celsius_f64() as f32,
         // 1 mm over a face is FACE_MM2 mg.
-        water_mm: if c.open_water() { c.water.0 as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
+        water_mm: if c.open_water() { (c.water.0 + c.ice.0) as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
         sky: 0.0,
     }
 }
@@ -535,6 +535,8 @@ pub struct ProbeCell {
     pub puddle_mm: f32,
     /// Liquid water held in the cell's solid (moisture, dew), g.
     pub held_g: f32,
+    /// Ice in the cell (frozen pores, frost, a frozen puddle), g.
+    pub ice_g: f32,
     /// A flame burnt in this cell's gas last tick.
     pub lit: bool,
     /// How far the flame front has worked into the cell's fine fuel, 0…1.
@@ -611,8 +613,9 @@ pub fn probe(sim: &crate::sim::Sim) -> Probe {
             soot: per_l(c.gas[Gas::Soot as usize].0),
             mist: per_l(c.gas[Gas::Droplets as usize].0),
             vapour: per_l(vapour), rh_pct,
-            puddle_mm: if c.open_water() { c.water.0 as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
+            puddle_mm: if c.open_water() { (c.water.0 + c.ice.0) as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
             held_g: if c.open_water() { 0.0 } else { c.water.0 as f32 / 1e6 },
+            ice_g: c.ice.0 as f32 / 1e6,
             lit: c.lit,
             front: c.front as f32 / crate::cell::FRONT_FULL as f32,
             glow_w: sim.light.glow[i].iter().sum::<i64>() as f32 * TO_W,

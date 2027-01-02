@@ -136,12 +136,12 @@ fn a_toppling_slab_gets_its_motion_from_its_fall() {
     f.rests("slab", [460.0, 1_100.0]);
     // With only a little hung out its middle is over its foot, and it takes 2 J to send it over,
     // of the 400 its drop gives it: it may stand or topple. (Toppled, it lies on two edges with a
-    // part of it hovering; it sinks and is raised again each tick for a second before it sleeps,
-    // 970 J in all with 10 cm cells: bug 90, still open, so the wide limits.)
+    // part of it hovering. It sank and was raised again each tick for a second before it slept,
+    // 970 J in all with 10 cm cells: bug 90. Since it is held only at points that bear, 245 J.)
     let f = fall("a slab that may stand", &mut slab(11), 160);
     f.paid_for("a slab that may stand");
     f.came_down("a slab that may stand", 2.0, 350.0); // (Its drop alone gives 400.)
-    f.rests("a slab that may stand", [1_450.0, 1_450.0]);
+    f.rests("a slab that may stand", [370.0, 1_450.0]);
 }
 
 /// A stone dropped, and thrown down hard and spinning. (Thrown at 12 m/s it got 0.7 J from its
@@ -220,4 +220,29 @@ fn a_stone_struck_in_the_air_keeps_the_blow() {
         assert!((push(&s) / was - 1.0).abs() < 0.02, "tick {tick}: {:.2} of {was:.2} kg m/s left", push(&s));
     }
     assert!(s.bodies.physics.bodies[hs[1]].linvel().x > 4.0, "the second got the blow");
+}
+
+/// Bug 90: big flat things with something hung out near their top, nudged over, lie on two edges.
+/// They come to rest as they fell, not sinking and raised out of the ground over and over. (The
+/// solver holds a thing up at four points; one of them could hover, and bear nothing.)
+#[test]
+fn a_nudged_slab_is_not_raised_over_and_over() {
+    // How high and wide, how much hangs out (blocks of its top, and how far), its spin, and how
+    // far up it starts.
+    for (sub, [high, wide, top, out], spin, up) in [(STONE, [18, 10, 5, 2], 2.16, 2), (STONE, [15, 5, 4, 2], 1.02, 0), (BRICK, [18, 8, 3, 1], 1.88, 2), (WOOD, [19, 10, 5, 1], 2.73, 0), (WOOD, [18, 10, 2, 3], 2.62, 2)] {
+        let name = format!("{high} by {wide} of substance {sub}");
+        let mut b = Blocks::new(48, 24, 32);
+        let slab: Vec<[usize; 3]> = (0..high).flat_map(|z| (0..wide).flat_map(move |y| (0..=if z + top >= high { out } else { 0 }).map(move |x| [18 + x, 5 + y, 4 + up + z]))).collect();
+        for c in &slab { b.put(*c, sub, 2) }
+        b.bond();
+        let mut s = b.let_go(&[slab]);
+        let h = s.bodies.pieces[0].handle;
+        s.bodies.physics.bodies[h].set_angvel(Vector::new(0.0, spin, 0.3), true);
+        let f = fall(&name, &mut s, 160);
+        f.paid_for(&name);
+        f.rests(&name, [450.0; 2]);
+        let n = s.bodies.pushed_out;
+        eprintln!("{name}: raised out of the ground {n} times");
+        assert!(n <= 10, "{name}: raised out of the ground {n} times before it lay still");
+    }
 }

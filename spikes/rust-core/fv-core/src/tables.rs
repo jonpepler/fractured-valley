@@ -11,6 +11,8 @@ use std::sync::OnceLock;
 
 /// Highest tabulated temperature, in kelvin (the sun's surface is ~5800 K).
 pub const MAX_K: usize = 6_000;
+/// The last whole kelvin of the table over ice: the first above 0 °C.
+pub const ICE_MAX_K: usize = 274;
 /// Seconds per tick.
 const DT: f64 = 0.05;
 const R_GAS: f64 = 8.314_462_618;
@@ -32,6 +34,9 @@ pub struct Tables {
     /// formula to 100 °C, IAPWS-IF97 above; above the critical point,
     /// effectively unlimited).
     pub saturated_ug_per_l: Vec<i64>,
+    /// The same over ice, to the first whole kelvin above 0 °C (where it is
+    /// water's: [`Tables::saturated_over_ice_at`]).
+    pub saturated_ice_ug_per_l: Vec<i64>,
     /// σ·T⁴ in µW per m², per kelvin.
     pub sigma_t4: Vec<i64>,
     /// Planck shares of emission in [infrared, red, green, blue] (blue
@@ -198,6 +203,8 @@ fn kappa_ir(t: f64, grey: &[f64], soot: &[f64]) -> f64 {
 
 /// Water's critical point, K.
 const CRITICAL_K: f64 = 647.096;
+/// The same: hotter, there is no liquid water at any pressure.
+pub const CRITICAL: crate::units::Temperature = crate::units::Temperature(647_096);
 
 /// Water's saturation pressure at `t` K (273.15–647.096), Pa: IAPWS-IF97's
 /// region 4 equation (Wagner et al. 2000). Above boiling, pore water in a
@@ -214,7 +221,7 @@ fn if97_saturation_pa(t: f64) -> f64 {
 }
 
 fn build() -> Tables {
-    let saturated = (0..=MAX_K).map(|k| {
+    let saturated: Vec<i64> = (0..=MAX_K).map(|k| {
         let c = k as f64 - 273.15;
         // Above water's critical point no liquid can be: unlimited.
         if k as f64 > CRITICAL_K { return i64::MAX / 4 }
@@ -228,6 +235,16 @@ fn build() -> Tables {
         // to pay for a tick's evaporation spent all its heat, as the "never
         // past equilibrium" check let it (bug 70).
         (p * 18.015 / (R_GAS * (c.max(-60.0) + 273.15)) * 1000.0).round() as i64
+    }).collect();
+    // Over ice it is less, by some 10 % at −10 °C: 22.46·t / (272.62 + t) in
+    // the exponent (the WMO's CIMO Guide, 2008, as listed in H. Vömel's
+    // "Saturation vapor pressure formulations", CIRES), with water's own
+    // pressure at 0 °C, so that the two meet there (the Guide's is 611.2 Pa).
+    let saturated_ice = (0..=ICE_MAX_K).map(|k| {
+        if k == ICE_MAX_K { return saturated[k] }
+        let c = (k as f64 - 273.15).max(-60.0);
+        let p = 610.94 * libm::exp(22.46 * c / (c + 272.62)); // Pa
+        (p * 18.015 / (R_GAS * (c + 273.15)) * 1000.0).round() as i64
     }).collect();
     let sigma_t4 = (0..=MAX_K).map(|k| (SIGMA * libm::pow(k as f64, 4.0) * 1e6).round() as i64).collect();
     let bands: Vec<[u64; 4]> = (0..=MAX_K).map(|k| {
@@ -268,6 +285,7 @@ fn build() -> Tables {
         gas_burn: arrhenius(1.0e9, 110_000.0),
         soot_burn: arrhenius(1.0e8, 150_000.0),
         saturated_ug_per_l: saturated,
+        saturated_ice_ug_per_l: saturated_ice,
         sigma_t4,
         bands,
         heating_permille: (0..=MAX_SIGMA).map(|sigma| {
@@ -316,6 +334,16 @@ impl Tables {
         if hi >= i64::MAX / 8 { return lo }
         let frac = (t.0 - k as i64 * 1_000).clamp(0, 1_000);
         lo + ((hi - lo) as i128 * frac as i128 / 1_000) as i64
+    }
+
+    /// The vapour that ice at `t` holds in the air on it (µg/L): less than
+    /// water's below 0 °C ([`Tables::saturated_at`]), which it is from 0 °C up.
+    pub fn saturated_over_ice_at(&self, t: crate::units::Temperature) -> i64 {
+        if t >= crate::chem::MELT { return self.saturated_at(t) }
+        let k = k_index(t.0);
+        let (lo, hi) = (self.saturated_ice_ug_per_l[k], self.saturated_ice_ug_per_l[k + 1]);
+        let frac = (t.0 - k as i64 * 1_000).clamp(0, 1_000);
+        lo + (hi - lo) * frac / 1_000
     }
 }
 

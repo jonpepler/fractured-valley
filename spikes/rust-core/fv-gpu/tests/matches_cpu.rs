@@ -312,8 +312,20 @@ fn a_campfire_burns_the_same_with_the_state_read_back_once_a_tick() { compare_ph
 /// Each brick's hash worked out on the GPU equals World::brick_hash, after
 /// the reaction of every tick of a burning campfire (shuffled slots).
 #[test]
-fn brick_hashes_are_the_same_on_the_gpu() {
-    let mut sim = burning_campfire();
+fn brick_hashes_are_the_same_on_the_gpu() { brick_hashes(burning_campfire()) }
+
+/// Ice is in them, where there is some.
+#[test]
+fn brick_hashes_of_a_frozen_puddle_are_the_same_on_the_gpu() {
+    use fv_core::substance::*;
+    let mut w = fv_core::world::World::new(16, 16, 8, 9, celsius(-10));
+    let subs = w.subs.clone();
+    for y in 0..16 { for x in 0..16 { w.set(x, y, 0, Cell::solid_of(STONE, 1000, 0, celsius(-15), &subs)) } }
+    for y in 0..8 { for x in 0..8 { w.set(x, y, 1, Cell::puddle_um(200, celsius(-1), &subs)) } }
+    brick_hashes(Sim::new(w, Sky::NIGHT));
+}
+
+fn brick_hashes(mut sim: Sim) {
     let n = sim.world.bricks();
     let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 17), fv_gpu::pool::Mode::Scratch, true)) {
         Some(g) => Arc::new(Mutex::new(g)),
@@ -444,6 +456,34 @@ fn lit_valley_in_wind() -> Sim {
     for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
     sim
 }
+
+/// Somebody stands in and round `sim`'s fire (`Cell::filled`): every cell of
+/// the columns through and beside its middle that holds no solid block is
+/// filled, by 1 to 15 sixteenths, its gas left as it was.
+fn stood_in(mut sim: Sim) -> Sim {
+    let w = &mut sim.world;
+    let (cx, cy) = (w.nx / 2, w.ny / 2);
+    let mut n = 0u8;
+    for z in 0..w.nz { for y in cy - 3..cy + 3 { for x in cx - 3..cx + 3 {
+        if (x + y + z) % 3 == 0 || !w.get(x, y, z).permeable(&w.subs) { continue }
+        n = n % 15 + 1;
+        w.fill([x, y, z], n);
+    } } }
+    assert!(w.filled().len() > 60);
+    sim
+}
+
+#[test]
+fn a_fire_somebody_stands_in_burns_the_same_on_the_gpu() {
+    compare(|| stood_in(burning_campfire()), 40, true);
+    compare_phases_lazy(|| stood_in(burning_campfire()), 50, true, true, true);
+}
+
+#[test]
+fn a_fire_somebody_stands_in_burns_the_same_with_one_submit_a_tick() { compare_ticks(|| stood_in(burning_campfire()), 50); }
+
+#[test]
+fn a_windy_puddle_somebody_stands_in_is_the_same_on_the_gpu() { compare_phases(|| stood_in(puddle_in_wind()), 40, false, true) }
 
 /// Wet leaves buried at 99 °C in the ground scene: mist forms and clears in
 /// their pores, each step held short of equilibrium (chem.rs `largest`,
@@ -716,4 +756,213 @@ fn a_torch_on_warm_unlit_grass_is_the_same_with_four_phases_on_the_gpu() {
     // after the torch is lifted, at tick 40, as fine fuel that can't hold
     // its own front does since the lit rule. It caught, above.)
     compare_phases_lazy(torch_on_warm_grass, 60, false, true, true);
+}
+
+/// A hot cell whose 4.85 kg of water boils off in one tick, part of its
+/// vapour becoming drops: past a compact cell's 32 bits after the reaction's
+/// first kernel, within them after its second.
+#[test]
+fn a_reaction_past_32_bits_between_its_kernels_is_the_same_on_the_gpu() {
+    let mut cpu = fv_core::world::World::new(16, 8, 8, 1, celsius(20));
+    fv_rot::subs::add_local(&mut cpu.subs);
+    let hide = cpu.subs.iter().position(|s| s.hide.present()).expect("a hide") as u8;
+    let gas = [1, 0, 7, 873_746, 102_897, 11_895, 711].map(Mass);
+    let c = Cell { solid: [Mass(784_000_000), Mass(0), Mass(8_000_000)], water: Mass(4_852_000_000), gas, energy: Energy(3_129_490_080), solid_energy: Energy(8_161_427_171_666), skin: Energy(69_585_234_234_015), ..Cell::solid_of(hide, 1000, 0, celsius(20), &cpu.subs) };
+    cpu.set(9, 3, 4, c);
+    let mut gpu = cpu.clone();
+    let still = fv_core::transport::Still;
+    let Some(mut g) = need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&cpu, fv_gpu::pool::shuffled(cpu.bricks(), 7), fv_gpu::pool::Mode::Scratch, true)) else { return };
+    fv_core::chem::react_in(&mut cpu, &still);
+    g.react(&mut gpu, &still);
+    let after = cpu.get(9, 3, 4);
+    let (vapour, drops) = (after.gas[fv_core::substance::Gas::Vapour as usize].0, after.gas[fv_core::substance::Gas::Droplets as usize].0);
+    assert!(vapour.max(drops) <= u32::MAX as i64 && vapour + drops > u32::MAX as i64, "{vapour} µg of vapour and {drops} of drops");
+    assert!(cpu.cells == gpu.cells, "cells differ\n cpu {:?}\n gpu {:?}", after, gpu.get(9, 3, 4));
+}
+
+// ── freezing and melting (chem::freeze_and_melt, sublimate) ────────────────
+
+/// Diffusion, the flow, carrying and the reaction on the GPU against the
+/// CPU, every cell compared every tick (so a difference shows where it is); `each`
+/// sees the CPU's sim after each tick.
+fn compare_cells(make: impl Fn() -> Sim, ticks: usize, mut each: impl FnMut(usize, &Sim)) {
+    let (mut cpu, mut gpu) = (make(), make());
+    let n = gpu.world.bricks();
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 11), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
+    };
+    let (g2, g3, g4) = (g.clone(), g.clone(), g.clone());
+    gpu.flow_hook = Some(Box::new(move |w, flow| g4.lock().unwrap().flow_step(w, flow)));
+    gpu.diffuse_hook = Some(Box::new(move |w, flow| g.lock().unwrap().diffuse(w, flow)));
+    gpu.advect_hook = Some(Box::new(move |w, flow, steps| g2.lock().unwrap().advect(w, flow, steps)));
+    gpu.react_hook = Some(Box::new(move |w, flow| g3.lock().unwrap().react(w, flow)));
+    for t in 0..ticks {
+        cpu.step();
+        gpu.step();
+        if let Some(i) = (0..cpu.world.cells.len()).find(|&i| cpu.world.cells[i] != gpu.world.cells[i]) {
+            panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", cpu.world.cells[i], gpu.world.cells[i]);
+        }
+        assert_eq!(cpu.hash(), gpu.hash(), "tick {t}: the world differs");
+        assert_eq!(cpu.flow, gpu.flow, "tick {t}: the flow differs");
+        assert_eq!(cpu.world.tallies, gpu.world.tallies, "tick {t}: the edge tallies differ");
+        assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
+        assert_eq!(gpu.first_impossible(), None, "tick {t}: a store went negative");
+        each(t, &cpu);
+    }
+}
+
+/// Ice, liquid water and vapour in the cells `f` picks.
+fn waters(s: &Sim, f: impl Fn(&Cell) -> bool) -> [i64; 3] {
+    s.world.cells.iter().filter(|c| f(c)).fold([0; 3], |a, c| [a[0] + c.ice.0, a[1] + c.water.0, a[2] + c.gas[fv_core::substance::Gas::Vapour as usize].0])
+}
+
+/// The water a cell holds, frozen.
+fn frozen(mut c: Cell, t: Temperature, subs: &[fv_core::substance::Substance]) -> Cell { c.ice = c.water; c.water = Mass(0); c.set_temperature(t, subs); c }
+
+/// A thin puddle at −1 °C on stone at −15 °C under −10 °C air on a clear
+/// night: part freezes at once, and more as the stone draws its heat.
+#[test]
+fn a_thin_puddle_on_cold_stone_freezes_the_same_on_the_gpu() {
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    let make = || {
+        let mut w = World::new(16, 16, 8, 9, celsius(-10));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 0, celsius(-15), &subs);
+        for y in 0..16 { for x in 0..16 { for z in 0..3 { w.set(x, y, z, stone) } } }
+        for y in 4..12 { for x in 4..12 { w.set(x, y, 3, Cell::puddle_um(200, celsius(-1), &subs)) } }
+        let mut sim = Sim::new(w, Sky { clear: true, ..Sky::NIGHT });
+        sim.flow.wind_mean = [0, 0];
+        sim
+    };
+    let mut ice = Vec::new();
+    compare_cells(make, 30, |_, s| ice.push(waters(s, |c| c.substance == NONE)[0]));
+    if ice.is_empty() { return }
+    assert!(ice[0] > 0 && ice[ice.len() - 1] > ice[0], "the puddle froze, and went on freezing: {ice:?}");
+}
+
+/// Frozen wet soil and frozen puddles on it at +4 °C in the afternoon sun:
+/// the ice melts, in the surface layer and the core, toward 0 °C.
+#[test]
+fn frozen_soil_and_puddles_thaw_the_same_on_the_gpu() {
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    let make = || {
+        let t = celsius(4);
+        let mut w = World::new(16, 16, 8, 9, t);
+        let subs = w.subs.clone();
+        let soil = frozen(Cell::solid_of(SOIL, 1000, 200, t, &subs), t, &subs);
+        for y in 0..16 { for x in 0..16 { for z in 0..4 { w.set(x, y, z, soil) } } }
+        for y in 5..11 { for x in 5..11 { w.set(x, y, 4, frozen(Cell::puddle_um(500, t, &subs), t, &subs)) } }
+        Sim::new(w, Sky::afternoon())
+    };
+    let (mut soil, mut puddles) = (Vec::new(), Vec::new());
+    compare_cells(make, 30, |_, s| { soil.push(waters(s, |c| c.substance == SOIL)); puddles.push(waters(s, |c| c.substance == NONE)) });
+    if soil.is_empty() { return }
+    for (what, w) in [("soil", &soil), ("puddles", &puddles)] {
+        assert!(w.iter().all(|w| w[1] > 0), "the frozen {what} melted: {w:?}");
+    }
+}
+
+/// Grass at −5 °C on frozen soil: humid air (what saturates it at 0 °C)
+/// leaves dew on the blades that freezes as frost; in dry air beside frozen
+/// puddles on stone, the frost and the puddles' ice sublimate.
+#[test]
+fn frost_forms_and_sublimates_the_same_on_the_gpu() {
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    for humid in [true, false] {
+        let make = || {
+            let t = celsius(-5);
+            let mut w = World::new(16, 16, 8, 9, t);
+            let subs = w.subs.clone();
+            let sat0 = fv_core::tables::tables().saturated_at(celsius(0));
+            let air = |c: &mut Cell| {
+                let ml = c.gas_volume_ml(&subs);
+                if ml <= 0 || c.gas_mass().0 == 0 { return }
+                c.gas[Gas::Vapour as usize] = Mass(if humid { sat0 * ml / 1_000 } else { 0 });
+                c.set_temperature(t, &subs);
+            };
+            let ground = if humid { Cell::solid_of(SOIL, 1000, 150, t, &subs) } else { Cell::solid_of(STONE, 1000, 0, t, &subs) };
+            let mut grass = Cell::solid_of(GRASS, 1000, 0, t, &subs);
+            if !humid { grass.ice = Mass(200_000) }
+            air(&mut grass);
+            for y in 0..16 { for x in 0..16 {
+                for z in 0..4 { w.set(x, y, z, ground) }
+                if humid || x < 8 { w.set(x, y, 4, grass) }
+                else if y % 2 == 0 { let mut p = frozen(Cell::puddle_um(100, t, &subs), t, &subs); air(&mut p); w.set(x, y, 4, p) }
+            }}
+            for c in w.cells.iter_mut() { if c.substance == NONE && !c.has_solid() { air(c) } }
+            let mut outside = w.outside_air;
+            air(&mut outside);
+            w.outside_air = outside;
+            let mut sim = Sim::new(w, if humid { Sky { clear: true, ..Sky::NIGHT } } else { Sky::afternoon() });
+            sim.flow.wind_mean = [0, 0];
+            sim
+        };
+        let (mut grass, mut puddles) = (Vec::new(), Vec::new());
+        compare_cells(make, 30, |_, s| { grass.push(waters(s, |c| c.substance == GRASS)); puddles.push(waters(s, |c| c.substance == NONE)) });
+        if grass.is_empty() { return }
+        let (first, last) = (grass[0], grass[grass.len() - 1]);
+        if humid {
+            assert!(first[0] > 0 && last[0] > first[0], "dew froze on the blades as frost: {grass:?}");
+            assert!(grass.iter().all(|w| w[1] * 10 <= w[0]), "as ice, not water: {grass:?}");
+        } else {
+            assert!(last[0] < first[0] && grass.iter().all(|w| w[1] == 0), "the frost sublimated, without melting: {grass:?}");
+            assert!(puddles[puddles.len() - 1][0] < puddles[0][0], "and the frozen puddles' ice: {puddles:?}");
+        }
+    }
+}
+
+/// A torch in frozen grass at −10 °C: the grass thaws, dries, catches (a
+/// front, and what it caught with) and burns beside grass still holding ice.
+#[test]
+fn a_fire_in_frozen_grass_burns_the_same_on_the_gpu() {
+    use fv_core::{sim::{Command, Scheduled}, substance::*, world::World};
+    let make = || {
+        let t = celsius(-10);
+        let mut w = World::new(16, 16, 8, 9, t);
+        let subs = w.subs.clone();
+        let grass = frozen(Cell::solid_of(GRASS, 1000, 150, t, &subs), t, &subs);
+        for y in 0..16 { for x in 0..16 {
+            for z in 0..3 { w.set(x, y, z, Cell::solid_of(STONE, 1000, 0, t, &subs)) }
+            w.set(x, y, 3, grass);
+        }}
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        for k in 0..80u64 { for (n, x) in (6..9u16).enumerate() { sim.schedule(Scheduled { tick: k, peer: 0, seq: n as u32, command: Command::Heat { x, y: 8, z: 3, energy: joules(400) } }) } }
+        sim
+    };
+    let mut both = 0;
+    compare_cells(make, 100, |_, s| both += (s.world.cells.iter().any(|c| c.caught > 0) && s.world.cells.iter().any(|c| c.substance == GRASS && c.ice.0 > 0 && c.water.0 > 0)) as usize);
+    assert!(need_gpu::optional() || both > 20, "grass alight beside grass half thawed in {both} ticks of 100");
+}
+
+/// Puddles frozen right through (open water that is all ice: its depth,
+/// its room and its layer's conduction as ice) beside liquid ones, on
+/// stone warming in the afternoon sun: some at −2 °C stay ice a while,
+/// some at +0.5 °C start melting at once.
+#[test]
+fn frozen_through_puddles_beside_liquid_ones_melt_the_same_on_the_gpu() {
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    let make = || {
+        let t = celsius(5);
+        let mut w = World::new(16, 16, 8, 9, t);
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 0, t, &subs);
+        for y in 0..16 { for x in 0..16 { for z in 0..3 { w.set(x, y, z, stone) } } }
+        for y in 4..12 { for x in 4..12 {
+            let p = Cell::puddle_um(2_000, celsius(2), &subs);
+            w.set(x, y, 3, match x % 3 { 0 => p, 1 => frozen(p, celsius(-2), &subs), _ => frozen(p, Temperature(celsius(0).0 + 500), &subs) });
+        }}
+        Sim::new(w, Sky::afternoon())
+    };
+    let thawing = |c: &Cell| c.substance == NONE && c.solid_mass().0 == 0;
+    let (mut all_ice, mut melted) = (0, 0);
+    compare_cells(make, 30, |_, s| {
+        all_ice = all_ice.max(s.world.cells.iter().filter(|c| thawing(c) && c.water.0 == 0 && c.ice.0 > 0).count());
+        melted = melted.max(s.world.cells.iter().filter(|c| thawing(c) && c.water.0 > 0 && c.ice.0 > 0).count());
+    });
+    assert!(need_gpu::optional() || (all_ice > 0 && melted > 0), "puddles all ice ({all_ice}) and melting ({melted})");
 }
