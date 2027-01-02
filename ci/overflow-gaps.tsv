@@ -4,5 +4,3 @@
 # it; a test that silences its panics is named itself, "(place not printed)", and
 # so is another in its file that overflows while it does.
 # part	file	operation	owner	bug (bugs.md)	filed
-others	spikes/water/src/air3d.rs	multiply	engine, before the plumes in spikes/water are next used	105	2026-12-28
-others	spikes/water/src/conv3d.rs	subtract	engine, before the plumes in spikes/water are next used	106	2026-12-28

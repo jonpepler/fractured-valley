@@ -2,8 +2,8 @@
 # test	file	owner	waiting for
 a_refined_patch_in_the_default_breeze	fv-core/tests/gen_world.rs	engine	filed 2026-12-23: the fine-flow window coupling item (refined windows carry the breeze)
 a_sunlit_bed_of_leaves_is_as_warm_as_measured	fv-core/tests/sunlit_leaves.rs	engine	filed 2026-12-27, due 2027-01-24: a bed of dry leaves in the sun and still air is 16 °C above the room, measured 20.6 and 23.3 (Byram & Jemison 1943); in wind it is near their fit; next to look at: how fast still air mixes and rises off the bed; do not tune it to fit
+air_shut_in_a_room_stays_even	fv-core/tests/sealed_room.rs	engine	filed 2027-01-01, due 2027-01-29: in a closed room with 1.2 % more (or less) air than fits it goes to one corner (1.23 times as dense there): what each block asks to send out adds up to more than nothing, and the pressure solve leaves it over somewhere. Keeps fv-body's `Bodies::airs` off
 burning_twigs_and_their_embers_stay_at_real_temperatures	fv-core/tests/reality.rs	engine	filed 2026-12-24: σ 2b–2d's char and h·A recalibration (one ember 1 009 °C against 1 000 since bug 20's fix)
-moist_ground_freezes	fv-core/tests/weather.rs	engine	filed 2026-12-24, due 2027-01-24 (moved once, 27 Dec: its worker's account closes): the engine's ice; until then a skipped day's weather stops wet ground at 0.5 °C
 soil_holds_the_warmth_of_blood	fv-body/tests/bleed.rs	engine	filed 2026-12-24: soil's organic matter at 1.92 J/g K and mineral 0.75 (de Vries 1963), with the drying fix
 the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured	fv-core/tests/reality.rs	engine	filed 2026-12-23: a decision on the window it reads the fire over (steady 85-120 s passes)
 the_wind_in_a_maize_field_falls_as_measured	fv-core/tests/wind_in_grass.rs	engine	filed 2026-12-25, due 2027-01-24 (moved once, 27 Dec: its worker's account closes): wind low down in tall crops, 0.21 of that at the top where 0.03 was measured; in part the test box, whose side blows the whole wind in

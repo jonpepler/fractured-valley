@@ -349,6 +349,8 @@ dependencies = [
 name = "fv-mind-lab"
 version = "0.0.0"
 dependencies = [
+ "fv-weather",
+ "fv-weather-hourly",
  "fv-wounds",
 ]
 
@@ -358,7 +360,9 @@ version = "0.0.0"
 dependencies = [
  "fv-core",
  "fv-draw",
+ "fv-rot",
  "fv-weather",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -379,7 +383,15 @@ version = "0.0.0"
 dependencies = [
  "fv-core",
  "fv-draw",
+ "fv-rot-rates",
  "fv-weather",
+ "libm",
+]
+
+[[package]]
+name = "fv-rot-rates"
+version = "0.0.0"
+dependencies = [
  "libm",
 ]
 
@@ -388,11 +400,19 @@ name = "fv-weather"
 version = "0.0.0"
 
 [[package]]
+name = "fv-weather-hourly"
+version = "0.0.0"
+dependencies = [
+ "fv-weather",
+]
+
+[[package]]
 name = "fv-wildlife"
 version = "0.0.0"
 dependencies = [
  "fv-draw",
  "fv-mind-lab",
+ "fv-rot-rates",
 ]
 
 [[package]]

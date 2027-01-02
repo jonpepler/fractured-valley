@@ -11,6 +11,8 @@
 # from the Actions tab ("Run workflow"). The same world on every machine is a
 # promise of this project, so it isn't left longer (lead, 24 Dec). It takes
 # about three hours; the minutes are free, as the repository is public.
+# The speech of mind-lab's people is read in fv-sound (and so in what is built on
+# it); a change to those minds alone is met here at night.
 # (fv-wasm's `lives` is built from these two: figure-lab.yml runs its tests on a push to them.)
 # nightly only: spikes/mind-lab
 # nightly only: spikes/wildlife
@@ -110,6 +112,7 @@ jobs:
         working-directory: spikes/rust-core/web
         run: |
           node tests/sound-worklet-node.mjs
+          node tests/sound-pace-node.mjs
           node tests/sound.mjs
       - name: Sandbox tests (screen decode, turns, picking)
         if: runner.os == 'Linux'
@@ -131,6 +134,10 @@ jobs:
           mkdir -p fv-gpu/web/data
           SCENE=campfire cargo run --release -p fv-gpu --example dump_phase -- fv-gpu/web/data
           QUERY='?reps=1' NODE_PATH=web/node_modules node fv-gpu/web/test.cjs
+      - name: The valley's timing page (its whole tick with the card in Chromium equals the CPU's; built by build.sh above)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: spikes/rust-core
+        run: NODE_PATH=web/node_modules node fv-gpu-time/web/test.cjs web/dist/gpu-time.html
       - name: Every result here agrees (the compare job does this across machines)
         if: ${{ !cancelled() && github.event_name == 'push' }}
         run: |
@@ -174,7 +181,7 @@ jobs:
         working-directory: spikes/rust-core
         run: |
           # Booked, repeatable.
-          cargo test --release -p fv-wasm --features bodies,rot,plants,sound --test bodies --test rot --test plants --test sandbox --test save
+          cargo test --release -p fv-wasm --features bodies,rot,plants,sound --test bodies --test rot --test plants --test sandbox --test save --test snow
           # The same with minds living in bodies (WO35, `lives`): with nobody living,
           # every pin and every save is as without it; and with a roe, she is saved.
           cargo test --release -p fv-wasm --features bodies,rot,plants,sound,lives --test bodies --test rot --test plants --test sandbox --test save --test lives
@@ -234,8 +241,9 @@ jobs:
       - name: fv-sound tests (sound never changes the world)
         working-directory: spikes/rust-core
         run: |
-          cargo test --release -p fv-sound --features parallel
-          cargo test --release -p fv-wasm --features bodies,sound,fv-core/parallel --test sound_sandbox
+          cargo test --release -p fv-speech
+          cargo test --release -p fv-sound --features parallel,bodies,minds
+          cargo test --release -p fv-wasm --features bodies,sound,fv-core/parallel --test sound_sandbox --test sound_village
 
   # The renderer's tests (fv-render: pictures checked by hash, figures,
   # light; fv-draw: the figure poses) on Mesa's lavapipe, software Vulkan.
@@ -353,6 +361,10 @@ jobs:
           cargo test --release -p fv-gpu --lib "${args[@]}" -- --test-threads=2
           cargo test --release -p fv-gpu --doc
           cargo check -p fv-gpu --examples
+      - name: fv-gpu-time tests (what the valley's timing table says of a card that did only some of it)
+        if: matrix.part == 'rest'
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-gpu-time --test words -- --test-threads=1
       - name: Bodies on a world kept on the GPU (fv-body equals the CPU)
         if: matrix.part == 'rest'
         working-directory: spikes/rust-core
@@ -469,7 +481,7 @@ jobs:
           key: rot
       - name: fv-rot tests
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-rot
+        run: cargo test --release -p fv-rot -p fv-rot-rates
       - name: Rot in the generated valley
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture
@@ -639,7 +651,7 @@ jobs:
           failed=()
           cargo test --release -p fv-body -- --skip a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu || failed+=(fv-body)
           cargo test --release -p fv-plants -- --skip slow:: || failed+=(fv-plants)
-          cargo test --release -p fv-rot || failed+=(fv-rot)
+          cargo test --release -p fv-rot -p fv-rot-rates || failed+=(fv-rot)
           cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture || failed+=(rot_valley)
           cargo test --release -p fv-weather -- --nocapture || failed+=(fv-weather)
           cargo test --release -p fv-weather-hourly || failed+=(fv-weather-hourly)

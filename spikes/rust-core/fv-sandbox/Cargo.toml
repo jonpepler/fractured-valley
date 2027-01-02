@@ -21,4 +21,9 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "EventTarget", "console"] }
 
 [dev-dependencies]
-fv-wasm = { path = "../fv-wasm" }
+fv-wasm = { path = "../fv-wasm", features = ["bodies", "sound"] }
+# Films with their sound (`living_film`).
+fv-sound = { path = "../fv-sound" }
+fv-speech = { path = "../fv-speech" }
+fv-mind-lab = { path = "../../mind-lab" }
+fv-body = { path = "../fv-body" }

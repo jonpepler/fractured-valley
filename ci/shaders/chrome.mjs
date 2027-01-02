@@ -28,6 +28,7 @@ const SHADERS = {
   diffuse: ['common', 'diffuse'].map(f => `${GPU}/${f}.wgsl`),
   pool: ['common', 'pool', 'react', 'flow'].map(f => `${GPU}/${f}.wgsl`),
   rad: ['common', 'rad'].map(f => `${GPU}/${f}.wgsl`),
+  edge: ['common', 'edge'].map(f => `${GPU}/${f}.wgsl`),
   picture: ['light', 'shader'].map(f => `${RENDER}/${f}.wgsl`),
   figures: ['light', 'figures'].map(f => `${RENDER}/${f}.wgsl`),
   globe: [`${RENDER}/globe/globe.wgsl`],
@@ -36,7 +37,7 @@ const SHADERS = {
   planet: ['int64', 'planet'].map(f => `spikes/planet/src/${f}.wgsl`),
 }
 /** Those that Rust puts constants in front of: it has to write them out. */
-const WRITTEN = ['diffuse', 'pool', 'rad', 'planet']
+const WRITTEN = ['diffuse', 'pool', 'rad', 'edge', 'planet']
 /** Filed and owned: said each time, but only a failure not here fails, until it is
  * due. The line goes in the commit that fixes it (a known one that passes fails too). */
 const KNOWN = {}

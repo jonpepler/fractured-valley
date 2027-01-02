@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Valley timing</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f1e8,#171a15);--ink:light-dark(#1d211a,#e8e6da);--soft:light-dark(#5b6152,#a4a996);--go:light-dark(#2d5a27,#8fc07f);--onto:light-dark(#fff,#10130e);--bad:light-dark(#a3260f,#ff9b80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:44rem;padding:1.5rem 1rem 3rem;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{font-size:1.9rem;line-height:1.1;margin:0 0 .5rem}
+p{margin:.5rem 0}
+button{font:600 1rem/1 system-ui,sans-serif;min-height:44px;padding:0 1.2rem;margin:.6rem .5rem .2rem 0;border:2px solid var(--go);border-radius:6px;background:var(--go);color:var(--onto);cursor:pointer}
+button.second{background:none;color:var(--go)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#say{color:var(--soft);min-height:1.5em}
+#say.bad{color:var(--bad);font-weight:600}
+pre{overflow-x:auto;margin:.8rem 0 0;font:clamp(10.5px,3.05vw,14px)/1.45 ui-monospace,Menlo,Consolas,monospace}
+</style>
+</head>
+<body>
+<h1>Valley timing</h1>
+<p>Steps five valleys on the processor and on the graphics card, checks that both give the same world, and times each part of a tick. It takes several minutes. Keep this page open and the screen on.</p>
+<button id="go">Start</button><button id="copy" class="second" disabled>Copy the results</button>
+<p id="say" role="status"></p>
+<pre id="out"></pre>
+<script id="engine" type="text/plain">/*ENGINE*/</script>
+<script id="wasm" type="text/plain">/*WASM*/</script>
+<script>
+{
+  const $ = (id) => document.getElementById(id)
+  const text = (id) => $(id).textContent
+  const say = (s, bad) => { $('say').textContent = s; $('say').className = bad ? 'bad' : '' }
+  let ended = true, reuse = true, lock
+  const show = (s) => { $('out').textContent += s; $('copy').disabled = false }
+  const end = (result, words, bad) => { if (ended) return; ended = true; lock?.then((l) => l?.release()); say(words, bad); $('go').disabled = false; $('go').textContent = 'Start again'; window.result = result }
+  const stop = (why) => { if (ended) return; show(`\nSTOPPED: ${why}\n`); end({ error: why, text: text('out') }, `It stopped: ${why}`, true) }
+
+  // What runs beside the page (in a worker, if the browser lets workers use
+  // the card): every valley in turn, `tell` passing on what it has.
+  const drive = async (wasm, only, ticks, tell) => {
+    try {
+      await wasm_bindgen({ module_or_path: Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0)) })
+      const all = only ?? Array.from({ length: wasm_bindgen.valleys() }, (_, i) => i)
+      let same = true, everywhere = true, anywhere = false
+      for (const [k, i] of all.entries()) {
+        const [card, table, ok, onCard, some] = await wasm_bindgen.time_valley(i, ticks, (s) => tell({ say: `${k + 1} of ${all.length}. ${s}` }))
+        same = same && ok; everywhere = everywhere && onCard; anywhere = anywhere || some
+        tell({ table: (k ? '\n' : `${card}\n\n`) + table })
+      }
+      tell({ done: true, same, everywhere, words: wasm_bindgen.last_words(same, everywhere, anywhere) })
+    } catch (e) { tell({ stopped: String(e?.message ?? e) }) }
+  }
+
+  const heard = (m) => {
+    if (m.say) say(m.say)
+    if (m.table) show(m.table)
+    if (m.stopped) stop(m.stopped)
+    if (m.done) {
+      show(`\n${m.words}\n`)
+      end({ same: m.same, everywhere: m.everywhere, text: text('out') }, m.same ? 'Done. Copy the results and send them.' : 'Done, but the card and the processor did not agree. Copy the results and send them.', !m.same)
+    }
+  }
+
+  const start = async () => {
+    // (On the page itself a stopped run leaves its module broken: begin afresh.)
+    if (!reuse) return location.reload()
+    ended = false
+    window.result = undefined
+    $('go').disabled = true
+    $('out').textContent = ''
+    say('Looking for a graphics card')
+    const cannot = (why) => stop(`this device can't run it here. ${why}`)
+    if (!window.isSecureContext) return cannot('A browser gives a page the graphics card only over https, or from this machine itself (localhost).')
+    if (!navigator.gpu) return cannot('This browser has no WebGPU. Try the newest Chrome, Edge, Safari or Firefox.')
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null)
+    if (!adapter) return cannot('The browser has WebGPU, but offers no graphics card for it.')
+    const i = adapter.info ?? {}, l = adapter.limits, mb = (n) => `${Math.floor(n / 2 ** 20)} MB`
+    show(`Valley timing, ${new Date().toISOString().slice(0, 16)}Z\n${navigator.userAgent}\ncard: ${[i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(', ') || 'not named by the browser'}${adapter.info?.isFallbackAdapter ? ' (software)' : ''}\nthe card's most: ${mb(l.maxBufferSize)} a buffer, ${mb(l.maxStorageBufferBindingSize)} a binding\nthe processor's side runs on 1 thread of ${navigator.hardwareConcurrency ?? '?'} here\n`)
+    // (?only=0,2&ticks=3 times those valleys alone, for no more ticks: for the test.)
+    const asked = new URLSearchParams(location.search)
+    const only = asked.get('only')?.split(',').map(Number), ticks = Number(asked.get('ticks') ?? 1000)
+    // Without the screen going off, where the browser allows it.
+    lock = navigator.wakeLock?.request('screen').catch(() => null)
+    const here = () => {
+      window.fvStopped = (why) => { reuse = false; stop(why) }
+      if (!window.wasm_bindgen) { const s = document.createElement('script'); s.textContent = text('engine') + '\nwindow.wasm_bindgen = wasm_bindgen'; document.head.append(s) }
+      drive(text('wasm'), only, ticks, async (m) => { heard(m); await new Promise((r) => setTimeout(r)) })
+    }
+    let worker
+    try {
+      worker = new Worker(URL.createObjectURL(new Blob([`${text('engine')}\nself.fvStopped = (s) => postMessage({ stopped: s })\nconst drive = ${drive}\nif (!navigator.gpu) postMessage({ no: true })\nelse onmessage = (e) => drive(e.data.wasm, e.data.only, e.data.ticks, (m) => postMessage(m))`], { type: 'text/javascript' })))
+    } catch { return here() }
+    // (A worker that has stopped or finished says no more: each run has its own.)
+    worker.onmessage = (e) => { if (ended) return; if (e.data.no) { worker.terminate(); here() } else { heard(e.data); if (e.data.done || e.data.stopped) worker.terminate() } }
+    worker.onerror = (e) => { worker.terminate(); stop(e.message || 'the worker failed') }
+    worker.postMessage({ wasm: text('wasm'), only, ticks })
+  }
+
+  $('go').onclick = () => start().catch((e) => stop(String(e?.message ?? e)))
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(text('out')); say('Copied') } catch {
+      const r = document.createRange(); r.selectNodeContents($('out')); getSelection().removeAllRanges(); getSelection().addRange(r)
+      say(document.execCommand('copy') ? 'Copied' : 'Selected: copy it by hand')
+    }
+  }
+}
+</script>
+</body>
+</html>

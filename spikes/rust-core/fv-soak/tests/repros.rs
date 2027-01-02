@@ -107,8 +107,8 @@ fn hot_stone_traps_its_flashed_vapour() {
     play("scene ground 8 8 8 1\nstep 1\nput hi22 hi9 3 1x1x1 solid:1 150\nstep 1\n");
 }
 
-/// Engine (lead ruled 22:28: the engine adds freezing): it has no ice yet, so ground placed at
-/// −20 °C keeps liquid water at −20 °C. At f80ec85.
+/// Bug 11, until the engine had ice: ground placed at −20 °C kept liquid
+/// water at −20 °C. At f80ec85.
 #[test]
 fn water_below_freezing_stays_liquid() {
     play("scene ground 8 8 8 1\nput lo3 lo3 1 1x1x1 solid:3 -20\nstep 1\n");
@@ -1963,14 +1963,18 @@ fn a_wall_landing_on_a_slab_does_not_stall() {
 /// nearest free place with something under it is four steps off, one more than
 /// it may go (`APART_REACH`). It lies there and can't burn. Passes since
 /// `25d3d87`, as plants grow otherwise there, not because this is cured: the
-/// kindling below still finds no room.
+/// kindling below finds room since hot pieces push grass aside on every side.
+/// (Leaves are laid at the foot of the tree and heated there. Before, a
+/// runner broke them off it, as he stood on its leaves; people stand on the
+/// ground now, and none came loose.)
 #[test]
 fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
     // (Not `play`: grass here is below freezing long before, bug 11.)
-    let sc = fv_soak::Scenario::parse("scene ground 32 16 16 280268\nbody lo23 lo21\nstep 1\nput hi6 hi1 2 1x2x3 solid:7 99\nplant hi0 hi1 birch\nrot 7862400\ngrow 91\nstep 2\nrot 7862400\ngrow 91\nstep 1\nstep 20\nstep 3\nheat lo0 hi0 0 400 1\nstep 200\nplant hi0 lo20 birch\nstep 2\nrot 7862400\ngrow 91\nstep 2\nheat hi0 lo16 0 400 20\nstep 2\nstep 20\nstep 3\nrot 7862400\ngrow 91\nplant hi1 hi1 spruce\nstep 5\ngrow 365\nrot 3600\nstep 3\nwalk hi1 lo40 run\nstep 2\nstep 60\nstep 60\nstep 4\nrot 7862400\ngrow 91\nrot 7862400\nheat hi9 hi0 2 400 60\n").unwrap();
-    let (mut slept, mut failed) = (0, 0);
-    fv_soak::watch(&sc, |s, _| { let b = &s.sim().bodies; slept = b.slept + b.unfit_slept; failed = b.heat_snap_failed; });
+    let sc = fv_soak::Scenario::parse("scene ground 32 16 16 280268\nbody lo23 lo21\nstep 1\nput hi6 hi1 2 1x2x3 solid:7 99\nplant hi0 hi1 birch\nrot 7862400\ngrow 91\nstep 2\nrot 7862400\ngrow 91\nstep 1\nstep 20\nstep 3\nheat lo0 hi0 0 400 1\nstep 200\nplant hi0 lo20 birch\nstep 2\nrot 7862400\ngrow 91\nstep 2\nheat hi0 lo16 0 400 20\nstep 2\nstep 20\nstep 3\nrot 7862400\ngrow 91\nplant hi1 hi1 spruce\nstep 5\ngrow 365\nrot 3600\nstep 3\nwalk hi1 lo40 run\nstep 2\nstep 60\nput hi2 hi0 4 2x2x1 solid:4 15\nstep 60\nstep 4\nrot 7862400\ngrow 91\nrot 7862400\nheat hi2 hi0 2 400 60\n").unwrap();
+    let (mut slept, mut burnt, mut failed) = (0, 0, 0);
+    fv_soak::watch(&sc, |s, _| { let b = &s.sim().bodies; slept = b.slept + b.unfit_slept; burnt = b.heat_snaps; failed = b.heat_snap_failed; });
     assert!(slept > 0, "no leaf fell asleep: the scene no longer tests this");
+    assert!(burnt > 0, "no sleeping leaf caught fire: the scene no longer tests this");
     assert_eq!(failed, 0, "a hot sleeping leaf found no room to burn");
 }
 

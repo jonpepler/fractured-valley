@@ -909,7 +909,7 @@ fn main() {
             let first_day = flora.day;
             if a.plants {
                 let t = Instant::now();
-                flora.grow_days(&mut sim, whole);
+                if a.rot { flora.grow_days_with(&mut sim, whole, &mut rot) } else { flora.grow_days(&mut sim, whole) }
                 t_grow += t.elapsed().as_secs_f64();
                 exact(&sim, &wild, &format!("frame {f}, growth"));
             }

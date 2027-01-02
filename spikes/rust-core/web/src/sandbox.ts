@@ -199,7 +199,7 @@ function showOverlay() {
 // ---- sound (an early test) ----------------------------------------------------
 // Off by default: until the button is pressed the page runs exactly as it
 // always did (no AudioContext, no packets). On: the worker turns the sim's
-// sound on, its packets go to an AudioWorklet (sound-worklet.js), and the
+// sound on, its packets go straight to an AudioWorklet (sound-worklet.js), and the
 // worklet synthesises them. Mute and volume are the slider; the button
 // starts it, as browsers require a click before audio.
 /** How long the sound takes to fade before the audio stops (ms). */
@@ -222,8 +222,13 @@ async function toggleSound() {
       soundNode = new AudioWorkletNode(audioCtx, 'fv-sound', { outputChannelCount: [2] })
       soundNode.connect(audioCtx.destination)
       soundNode.port.onmessage = ({ data }) => {
-        if (data.type === 'level') { soundDebug.processed = data.processed; soundDebug.rms = data.rms; soundDebug.queued = data.queued }
+        if (data.type === 'level') Object.assign(soundDebug, { processed: data.processed, rms: data.rms, queued: data.queued, packets: data.packets, bytes: data.bytes })
       }
+      // The packets go from the worker straight to the audio, not by this page:
+      // it may be busy drawing.
+      const line = new MessageChannel()
+      soundNode.port.postMessage({ type: 'line', port: line.port1 }, [line.port1])
+      worker.postMessage({ type: 'sound-line', port: line.port2 } satisfies ToWorker, [line.port2])
       setVolume()
     } catch (e) {
       fail(`sound: ${e}`)
@@ -265,7 +270,8 @@ function setVolume() {
 // ---- the worker -------------------------------------------------------------
 function startWorker() {
   worker = new Worker(new URL('./sandbox-worker.js', import.meta.url), { type: 'module' })
-  worker.onerror = e => fail(`worker: ${e.message}`)
+  // (Nothing more comes from it then: what goes on must not go on for ever.)
+  worker.onerror = e => { fail(`worker: ${e.message}`); soundNode?.port.postMessage({ type: 'paused', paused: true }) }
   worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
     switch (data.type) {
       case 'ready': {
@@ -288,7 +294,6 @@ function startWorker() {
           setZoom(params.get('zoom') !== null ? +params.get('zoom')! : fit >= 1 ? Math.min(8, Math.floor(fit)) : 2 - Math.ceil(1 / fit))
         }
         screen?.clear()
-        soundNode?.port.postMessage({ type: 'reset' })
         focusSent = [NaN, NaN]
         detailSent = 0
         screenSent = []
@@ -317,11 +322,6 @@ function startWorker() {
         // A view that only filled in more of the same tick doesn't restart the blend.
         if (data.ticks > 0) lastViewAt = performance.now()
         Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why, memoryMB: data.memoryMB })
-        break
-      case 'sound':
-        soundDebug.packets = (soundDebug.packets as number) + 1
-        soundDebug.bytes = (soundDebug.bytes as number) + data.buf.byteLength
-        soundNode?.port.postMessage({ type: 'packets', buf: data.buf }, [data.buf])
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
       case 'saved': { const r = saveWaiting; saveWaiting = null; r?.(data); break }

@@ -5,6 +5,7 @@
 #   native.json  the native build's hash list for the determinism scenario
 #   native-tree.json  the same for the dead-tree scene (the speed test)
 #   pkg-screen/  the sandbox's screen (fv-sandbox: fv-render on a canvas)
+#   gpu-time.html  times the valley's tick on the CPU and the graphics card (fv-gpu-time)
 #   version.json the game's version: the SHA-256 of each pkg-*/fv_wasm_bg.wasm
 #                built here, and one id for them all (see fv.ts `buildId`)
 #   js/, *.html  the pages (index.html is the sandbox)
@@ -36,6 +37,9 @@ if [ "${1:-all}" != js ]; then
   # Its own target dir: wgpu's web build shares nothing with the others.
   (cd "$CORE" && CARGO_TARGET_DIR=$TARGET/web cargo build --release -p fv-sandbox --target wasm32-unknown-unknown)
   wasm-bindgen --target web --out-dir dist/pkg-screen "$TARGET/web/wasm32-unknown-unknown/release/fv_sandbox.wasm"
+
+  echo "== the valley's timing page (fv-gpu-time; stable)"
+  CARGO_TARGET_DIR=$TARGET bash "$CORE/fv-gpu-time/web/build.sh" "$WEB/dist"
 
   if [ -z "${SKIP_THREADS:-}" ]; then
     echo "== threaded wasm (nightly)"

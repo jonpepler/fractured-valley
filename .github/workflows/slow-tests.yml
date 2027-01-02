@@ -11,6 +11,7 @@
 #     fixture, each that reads stepped two ticks; on 4 cores: small box ~2 min, generated world ~10 s,
 #     refined ~35 min, sleeping piece ~46 min; the 5.9 MB split world, ~450 h, is in checkpoint-sweep-split.yml)
 #   fv-wasm damage damage_for_an_hour   WO19 (an hour of damaged real saves, peer and local paths; 60 min)
+# nightly only: spikes/mind-lab
 name: slow-tests
 
 on:

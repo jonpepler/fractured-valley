@@ -100,6 +100,18 @@ try {
   for (let k = 0; k < 50; k++) { queued = Math.max(queued, (await sound()).queued); await page.waitForTimeout(100) }
   check(queued <= 6, `at most ${queued} ticks wait to be played (≤ 6)`)
 
+  // Zoomed in it is louder, and out again quieter (the fire itself goes on as it likes,
+  // so near is heard both before and after).
+  const loudness = async () => { let e = 0; await page.waitForTimeout(700); for (let k = 0; k < 30; k++) { e += (await sound()).rms ** 2; await page.waitForTimeout(100) } return Math.sqrt(e / 30) }
+  const zoom = async (button, times) => { for (let k = 0; k < times; k++) await page.evaluate(b => document.querySelector(b).click(), button) }
+  await zoom('#zoomIn', 15)
+  const near = [await loudness()]
+  await zoom('#zoomOut', 9)
+  const out = await loudness()
+  await zoom('#zoomIn', 15)
+  near.push(await loudness())
+  check(Math.min(...near) > 2 * out, `zoomed in is louder (${near.map(v => v.toExponential(1)).join(' and ')} against ${out.toExponential(1)})`)
+
   // Volume at 0 mutes.
   await page.locator('#volume').fill('0')
   await page.waitForTimeout(600)

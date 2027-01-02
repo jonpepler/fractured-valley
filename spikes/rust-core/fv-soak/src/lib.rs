@@ -43,12 +43,21 @@ pub mod bounds {
     /// 10 kg of solid a litre, for a cell of whatever size: denser than iron
     /// (7.87 kg/L); the valley's densest matter is rock (~2.7–3 kg/L).
     pub const SOLID_MAX_UG: i64 = 10_000_000 * fv_core::substance::CELL_VOLUME_ML;
-    /// Liquid water: 273.15 K (it freezes; the engine has no ice yet, so
-    /// colder liquid water is a model gap, reported as its own kind) to
-    /// 647.1 K (water's critical point: above it there is no liquid at any
-    /// pressure; IAPWS-95). Lead's ruling R3, 22 Dec.
+    /// Liquid water: 273.15 K (it freezes) to 647.1 K (water's critical
+    /// point: above it there is no liquid at any pressure; IAPWS-95). Lead's
+    /// ruling R3, 22 Dec. Below it by more than [`ICE_MARGIN_MK`], in a
+    /// store (core or surface layer) that holds water, it is reported as its
+    /// own kind (`water_unfrozen`); ice in a store that far above it, as
+    /// `ice_unmelted`.
     pub const WATER_MIN_MK: i64 = 273_150;
     pub const WATER_MAX_MK: i64 = 647_100;
+    /// How far a store with water in it may be past 0 °C, mK: freezing holds
+    /// each store at 0 °C while the latent heat is paid
+    /// (`chem::freeze_and_melt`, one step a tick), and the rest of a tick
+    /// (heat between cells, light) moves it after that step: a frosted
+    /// grass blade in the afternoon sun was 0.096 °C a tick after it, so
+    /// 0.05 K was too tight. (Ice beside a fire: `fv_core::world::PHASE_HOT` too.)
+    pub const ICE_MARGIN_MK: i64 = 500;
     /// 10 °C: a drop below freezing in air warmer than this isn't frost (bug
     /// 71). Even bone dry, air at 10 °C can only just chill water to 0 °C.
     pub const WARM_MK: i64 = 283_150;
@@ -597,6 +606,32 @@ pub fn bad_float_text(s: &str) -> Option<usize> {
     None
 }
 
+/// The temperature (mK) of a store of `c` (its surface layer, where it has
+/// one, or its core: a puddle's own) that holds liquid water more than
+/// [`bounds::ICE_MARGIN_MK`] below 0 °C, or with `ice` ice that far above
+/// it, beyond the at-rest step: one where its share of the water or ice
+/// (`chem::freeze_and_melt`'s: the surface layer's by capacity, all of it
+/// for the core) is more than its heat past 0 °C would freeze or melt, so
+/// that step would have brought it back to 0 °C. (A grass blade's surface
+/// layer warming fast melts only its share of the ice a tick, and stays
+/// above 0 °C while the rest is the core's.) `hot`: the heat, µJ, a surface
+/// layer with ice may hold past 0 °C.
+fn past_rest(c: &fv_core::cell::Cell, subs: &[fv_core::substance::Substance], ice: bool, hot: i64) -> Option<i64> {
+    use fv_core::{substance::LATENT_HEAT_FUSION, units::{HeatCapacity, Mass}};
+    let (cs, ct) = (c.skin_capacity(subs), c.solid_capacity(subs));
+    let m = if ice { c.ice } else { c.water };
+    // (The surface where most is so: elsewhere it catches up, `fv_core::world::wrong_phase`.)
+    let skin = (cs.0 > 0 && m.0 * 2 >= c.water.0 + c.ice.0).then(|| (false, c.surface_temperature(subs), cs, Mass((m.0 as i128 * cs.0 as i128 / ct.0.max(1) as i128) as i64)));
+    let core = Some((true, c.solid_temperature(subs), HeatCapacity(ct.0 - cs.0.max(0)), m));
+    [skin, core].into_iter().flatten().find_map(|(core, t, cap, held)| {
+        let past = if ice { t.0 - bounds::WATER_MIN_MK } else { bounds::WATER_MIN_MK - t.0 };
+        // (Liquid in the core: the step would have frozen all of it, however
+        // cold, so more than a joule's worth, the drops a tick brings, is left over.)
+        let latent = (held * LATENT_HEAT_FUSION).0;
+        (past > bounds::ICE_MARGIN_MK && (!ice || (cap * Temperature(past)).0 > if core { fv_core::world::PHASE_HOT } else { hot }) && (latent > (cap * Temperature(past)).0 || (!ice && core && latent > 1_000_000))).then_some(t.0)
+    })
+}
+
 /// Every invariant on the sandbox as it is now. None when all hold.
 pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
     let mut frost = None;
@@ -604,16 +639,31 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
 }
 
 /// [`check`], but still water that has only cooled below freezing (unlit, in
-/// normal air: bug 11, the engine has no ice) is put in `frost`, the first
-/// one kept, and everything else is still checked. Winter reaches it so often
-/// that stopping there would leave the rest of the run unseen.
+/// normal air; once bug 11, before the engine had ice) is put in `frost`, the
+/// first one kept, and everything else is still checked: so a winter that
+/// reaches it doesn't leave the rest of the run unseen.
 pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, String)>) -> Option<(String, String)> {
     let sim = s.sim();
     let eg = sim.energy_gap();
     if eg != 0 { return Some(("energy_gap".into(), format!("energy_gap {eg} µJ"))) }
     let mg = sim.mass_gap();
     if mg != 0 { return Some(("mass_gap".into(), format!("mass_gap {mg} µg"))) }
-    if let Some(i) = sim.first_impossible() {
+    let imp = sim.first_impossible();
+    // Water or ice in the wrong phase is told apart from the rest (below, and
+    // so is no hiding place for an impossible amount in a later cell).
+    let mut phase = None;
+    let imp = match imp {
+        Some(fv_core::sim::Impossible::Cell { cell, .. } | fv_core::sim::Impossible::Piece { cell, .. }) if !fv_core::world::impossible(&cell, &sim.world.subs) => {
+            phase = imp;
+            let bad = |c: &fv_core::cell::Cell| fv_core::world::impossible(c, &sim.world.subs);
+            sim.world.first_where(bad).map(|(x, y, z)| fv_core::sim::Impossible::Cell { at: [x, y, z], cell: *sim.world.get(x, y, z) })
+                .or_else(|| sim.levels.as_ref().and_then(|l| l.first_impossible()).map(fv_core::sim::Impossible::Coarse))
+                .or_else(|| sim.bodies.first_where(bad).map(|(id, offset, cell)| fv_core::sim::Impossible::Piece { id, offset, cell }))
+                .or_else(|| sim.first_stranded())
+        }
+        i => i,
+    };
+    if let Some(i) = imp {
         let mut d = format!("{i:?}");
         if let (fv_core::sim::Impossible::Coarse(c), Some(l)) = (&i, sim.levels.as_ref()) { d += &format!(" coarse cell holding, by gas in µg and last its energy in µJ, {:?}", l.coarse[*c]) }
         return Some(("impossible".into(), d.chars().take(600).collect()));
@@ -649,6 +699,13 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 }
             }
             if solid > bounds::SOLID_MAX_UG { return Some(("solid_mass".into(), format!("{solid} µg solid at {at:?}, {c:?}"))) }
+            if c.ice.0 > 0 {
+                // (A surface beside something above boiling may be warmer for a tick.)
+                let past = |hot| past_rest(c, subs, true, hot);
+                if let Some(warm) = past(fv_core::world::PHASE_HOT).filter(|_| !sim.world.by_heat(at) || past(fv_core::world::PHASE_STEAM).is_some()) {
+                    return Some(("ice_unmelted".into(), format!("ice at {:.3} °C (above freezing, past the at-rest step) at {at:?}, substance {} ({}), {c:?}", (warm - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name)));
+                }
+            }
             if c.water.0 > 0 {
                 // The water shares the solid's (or a puddle's own) store.
                 let t = c.solid_temperature(subs).0;
@@ -663,12 +720,12 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 // Colder than anything outdoors ever is: not frost, a fault (bug 70).
                 if t < bounds::T_MIN_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (colder than any air on Earth) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
                     if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }
-                if t < bounds::WATER_MIN_MK {
+                if let Some(t) = past_rest(c, subs, false, 0) {
                     // Its air too, so a cell that has lost its air can't hide
                     // among those that are only cold, nor they behind it.
                     let ml = c.gas_volume_ml(subs);
                     let thin = ml > 0 && gas < bounds::THIN_UG_PER_ML * ml;
-                    let f: (String, String) = ("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else if c.substance == fv_core::substance::NONE && c.gas_temperature().0 > bounds::WARM_MK { "warm" } else { "normal" }));
+                    let f: (String, String) = ("water_unfrozen".into(), format!("liquid water at {:.3} °C (below freezing, past the at-rest step) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else if c.substance == fv_core::substance::NONE && c.gas_temperature().0 > bounds::WARM_MK { "warm" } else { "normal" }));
                     // Alight in name only: its flame is out and it still gasifies (bug 48; a
                     // cell too small to have a surface is bug 20's).
                     let f = if c.front != 0 && c.flame.0 == 0 && c.inner_surface_mm2(subs) > 0 { (f.0, f.1.replacen(" air, Cell", " air, flame out, Cell", 1)) } else { f };
@@ -678,7 +735,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
             }
             // (Real cells only: under a valley's coarse levels the fine cells are
             // copies nothing keeps up to date.)
-            if c.substance == fv_core::substance::NONE && c.water.0 == 0 && gas < bounds::OPEN_AIR_MIN_UG_PER_ML * c.gas_volume_ml(subs)
+            if c.substance == fv_core::substance::NONE && c.water.0 == 0 && c.ice.0 == 0 && gas < bounds::OPEN_AIR_MIN_UG_PER_ML * c.gas_volume_ml(subs)
                 && fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) {
                 // Where, so a filed bug of one place can't hide another's.
                 let place = if sim.levels.is_some() { "valley" } else { "box" };
@@ -689,7 +746,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
             // temperature holds its background's mass to within 10 %: air
             // moved in or out without its background's exchange (WO31 bug
             // 19, a window in a wind blown a fifth empty) shows here at once.
-            if c.substance == fv_core::substance::NONE && c.water.0 == 0 && gas > 0
+            if c.substance == fv_core::substance::NONE && c.water.0 == 0 && c.ice.0 == 0 && gas > 0
                 && fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) {
                 if let Some(b) = sim.levels.as_ref().and_then(|l| l.background_air(&sim.world, at[0], at[1], at[2])) {
                     let bg: i64 = b.gas.iter().map(|m| m.0).sum();
@@ -738,6 +795,8 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
         let stats = s.stats();
         if let Some(i) = bad_float_text(&stats) { return Some(("nan_stats".into(), stats[i.saturating_sub(200)..(i + 50).min(stats.len())].to_string())) }
     }
+    // (A kept brick's or a piece's, which the walk above doesn't reach.)
+    if let (Some(i), None) = (phase, &frost) { return Some(("wrong_phase".into(), format!("{i:?}").chars().take(600).collect())) }
     None
 }
 

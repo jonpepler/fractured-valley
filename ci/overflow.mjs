@@ -22,7 +22,7 @@ import { join } from 'node:path'
  */
 const PARTS = {
   small: [
-    '-p fv-weather -p fv-weather-hourly -p fv-wounds -p fvm -p phys -p fv-rot -p fv-sound -p fv-sandbox',
+    '-p fv-weather -p fv-weather-hourly -p fv-wounds -p fvm -p phys -p fv-rot -p fv-rot-rates -p fv-sound -p fv-sandbox',
     '-p fvm --features soft',
   ],
   plants: ['-p fv-plants -- --skip slow::'],

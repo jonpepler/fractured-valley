@@ -14,6 +14,7 @@ spikes/planet/tests/threads.rs	WO18 planet	2026-12-23	pending planet landing: th
 spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip	engine	2026-12-23	fails: no block is left coarse after 30 s of fire (lost speed): fix it, or make it an expected failure; then a nightly job
 spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip_on_the_sparse_pool	engine	2026-12-23	fails: no block is left coarse after 30 s of fire (lost speed): fix it, or make it an expected failure; then a nightly job
 spikes/rust-core/web/tests/memory.mjs	engine	2026-12-23	9 minutes: left out on purpose, wants a nightly or a reason
+spikes/rust-core/web/tests/sound-line.mjs	engine	2027-01-01	goes by real time, which a busy machine hasn't got: run by hand
 spikes/rust-core/web/tests/speed.mjs	engine	2026-12-23	a speed measurement: decide whether it is a test
 spikes/wildlife/tests/population_gates.rs foxes_weigh_no_more_than_their_prey_can_feed	lead (until a wildlife worker is named)	2026-12-27	a known gap (fv-soak/known-gaps/wo26-wildlife.tsv), due 2027-01-24: about 40 minutes, run by hand
 spikes/wildlife/tests/population_gates.rs great_tits_are_as_many_as_in_real_woods	lead (until a wildlife worker is named)	2026-12-27	a known gap (fv-soak/known-gaps/wo26-wildlife.tsv), due 2027-01-24: about 40 minutes, run by hand

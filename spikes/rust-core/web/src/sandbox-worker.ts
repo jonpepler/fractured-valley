@@ -39,6 +39,9 @@ export type ToWorker =
   | { type: 'focus'; x: number; y: number }
   // Sound (an early test): turn the sound events on or off (off: the page as it always was).
   | { type: 'sound'; on: boolean }
+  // The line to the page's AudioWorklet: packets go straight down it, so a page
+  // that is slow to draw holds no sound up.
+  | { type: 'sound-line'; port: MessagePort }
   | { type: 'detail'; cells: number }
   | { type: 'screen'; at: [number, number, number]; turns: number; size: [number, number] }
 
@@ -51,8 +54,6 @@ export type FromWorker =
   | { type: 'saved'; bytes: ArrayBuffer | null; error: string }
   // How far a skip ahead has got (days of `of`), for the page's buttons.
   | { type: 'skip-progress'; days: number; of: number }
-  // Sound packets since the last view (fv-wasm src/sound.rs, encode_tick).
-  | { type: 'sound'; buf: ArrayBuffer }
   | { type: 'bench-done'; text: string; json: unknown }
   | { type: 'error'; message: string }
   // Something the player asked for that can't be, in words for them.
@@ -91,7 +92,13 @@ let letGo = false
 let soundOn = false
 /** Where the ears are: 1.6 m over the ground the camera looks at. */
 let ears: [number, number, number] | null = null
+/** How many native pixels across the screen shows: zoomed in, the ears are nearer. */
+let across = 0
 const EARS_UP = 16
+/** Straight to the AudioWorklet (sound-worklet.js, `hear`). */
+let soundLine: MessagePort | null = null
+/** When the last sound was sent (or the world set going), ms. */
+let soundAt = 0
 let busy = false
 /** When the next tick is due (ms, performance.now()). */
 let due = 0
@@ -129,7 +136,29 @@ function applySound() {
 
 function listenHere() {
   const rec = sim as unknown as Record<string, unknown> | null
-  if (soundOn && ears && rec && typeof rec.sound_listener === 'function') (rec.sound_listener as (x: number, y: number, z: number) => void).call(sim, ...ears)
+  if (!soundOn || !ears || !rec) return
+  if (typeof rec.sound_view === 'function') (rec.sound_view as (x: number, y: number, z: number, width: number) => void).call(sim, ...ears, across)
+  else if (typeof rec.sound_listener === 'function') (rec.sound_listener as (x: number, y: number, z: number) => void).call(sim, ...ears)
+}
+
+/** Its worker is busy with something else, or done with it: the world stands still. */
+function setBusy(on: boolean) {
+  busy = on
+  soundLine?.postMessage({ type: 'busy', busy: on })
+  soundAt = performance.now()
+}
+
+/** The sound the last `ticks` made, as soon as they are done, with how long they took. */
+function sendSound(ticks: number) {
+  if (!soundOn || !sim || ticks === 0) return
+  const now = performance.now(), ms = now - soundAt
+  soundAt = now
+  const rec = sim as unknown as Record<string, unknown>
+  if (typeof rec.sound_take !== 'function') return
+  const b = (rec.sound_take as () => Uint8Array).call(sim)
+  if (b.length === 0 || !soundLine) return
+  const buf = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
+  soundLine.postMessage({ type: 'packets', buf, ticks, ms, speed }, [buf])
 }
 
 function send(ticks: number, ms: number, behind: boolean) {
@@ -150,17 +179,6 @@ function send(ticks: number, ms: number, behind: boolean) {
   if (full) { booksAt = now; booksDirty = false }
   const stats = JSON.stringify({ ...JSON.parse(sim.stats_every(full)), worker: { ...counts, paused, speed } })
   post({ type: 'tick', view: buf, living, stats, msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf, living])
-  // The sound the ticks made, for the page's AudioWorklet.
-  if (soundOn) {
-    const rec = sim as unknown as Record<string, unknown>
-    if (typeof rec.sound_take === 'function') {
-      const b = (rec.sound_take as () => Uint8Array).call(sim)
-      if (b.length > 0) {
-        const sb = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
-        post({ type: 'sound', buf: sb }, [sb])
-      }
-    }
-  }
 }
 
 function applyHold() {
@@ -192,7 +210,10 @@ function loop() {
     stepOnce = false
     booksDirty = true
     applyHold()
+    // (One tick by hand: played as at the world's own speed.)
+    soundAt = performance.now() - TICK_MS
     const ms = sim.step(1)
+    sendSound(1)
     counts.stepped++
     send(1, ms, false)
   } else if (!paused && now >= due) {
@@ -210,8 +231,10 @@ function loop() {
     const t0 = performance.now()
     while (n < wanted) {
       applyHold(); ms += sim.step(1); n++; counts.ran++
+      if (!fast) sendSound(1)
       if (fast && performance.now() - t0 > FAST_BATCH_MS) break
     }
+    if (fast) sendSound(n)
     // Behind: more than 4 ticks late (a fast batch: more than a batch late).
     const late = performance.now() - due
     const behind = speed !== 0 && (fast ? late - n * period > FAST_BATCH_MS : late > 4 * period)
@@ -245,10 +268,11 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         // The generated valley: size[0] is its width in metres.
         sim = data.scene === 'generated' ? fv.Sandbox.generated(x, data.seed) : new fv.Sandbox(data.scene, x, y, z, data.seed)
         sim.set_build(buildId(fv)) // saved with it, for information only
+        soundLine?.postMessage({ type: 'reset' })
         const size = Array.from(sim.size()) as [number, number, number]
         post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(sim) })
         applySound()
-        due = performance.now()
+        due = soundAt = performance.now()
         booksDirty = true
         send(0, 0, false)
         break
@@ -279,26 +303,29 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         ears = null // the page says where the camera is in the new world
         sim = loaded
         loaded.set_build(buildId(fv)) // saved again as this build's
+        soundLine?.postMessage({ type: 'reset' })
         const size = Array.from(loaded.size()) as [number, number, number]
         post({ type: 'world', size, ground: loaded.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(loaded) })
         applySound()
-        due = performance.now()
+        due = soundAt = performance.now()
         booksDirty = true
         send(0, 0, false)
         break
       }
       // Pausing or resuming sends the books worked out afresh at once.
-      case 'run': paused = data.paused; speed = data.speed; due = performance.now(); booksDirty = true; send(0, 0, false); break
+      case 'run': if (paused) soundAt = performance.now(); paused = data.paused; speed = data.speed; due = performance.now(); booksDirty = true; send(0, 0, false); break
       case 'step': stepOnce = true; counts.steps++; break
       case 'focus': sim?.set_focus(data.x, data.y); break
       case 'detail': sim?.set_detail(data.cells); break
       case 'screen': {
         sim?.set_screen(data.at[0], data.at[1], data.at[2], data.turns, data.size[0], data.size[1])
         ears = [data.at[0], data.at[1], data.at[2] + EARS_UP]
+        across = data.size[0]
         listenHere()
         break
       }
-      case 'sound': soundOn = data.on; applySound(); break
+      case 'sound': soundOn = data.on; soundAt = performance.now(); applySound(); break
+      case 'sound-line': soundLine = data.port; break
       case 'put': {
         if (!sim) break
         const [x0, y0, z0, x1, y1, z1] = data.box
@@ -340,7 +367,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         const due = steps.filter(([k]) => typeof rec[k] === 'function')
         if (due.length) {
           counts.grown++
-          busy = true
+          setBusy(true)
           try {
             for (const [k, v] of due) {
               const f = rec[k] as (n: number) => unknown
@@ -355,7 +382,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
                 d += step
               }
             }
-          } finally { busy = false }
+          } finally { setBusy(false) }
           post({ type: 'skip-progress', days: data.days, of: data.days })
           booksDirty = true; send(0, 0, false)
         }
@@ -371,11 +398,11 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         break
       case 'bench': {
         if (!fv) await init(data.options.threads)
-        busy = true
+        setBusy(true)
         try {
           const r = await runBench(fv, build, threads, data.options, line => post({ type: 'bench-progress', line }))
           post({ type: 'bench-done', text: r.text, json: r.json })
-        } finally { busy = false; due = performance.now() }
+        } finally { setBusy(false); due = performance.now() }
         break
       }
     }

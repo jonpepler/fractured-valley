@@ -24,6 +24,7 @@ use fv_core::twilight;
 use fv_mind_lab::wild::fixed::roll;
 use fv_mind_lab::wild::world::{summer, WIND_MEAN, WIND_WET};
 use fv_plants::calendar;
+use fv_weather::blocks::spread;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Weather {
@@ -131,31 +132,6 @@ impl Weather {
         let s = self.wind as f64 * 100.0;
         [(w[0] * s) as i64, (w[1] * s) as i64]
     }
-}
-
-/// A day's water (µm) over its eight 3-hour blocks, fixed by the record's day:
-/// one block for each 2 mm (at most eight), which blocks and their shares
-/// from a hash of the day, rounded so the blocks add up to `total` exactly.
-/// A stand-in [U] for the film: the record gives the day's total only.
-pub fn spread(day: u32, total: i64) -> [i64; 8] {
-    let mut out = [0i64; 8];
-    if total <= 0 { return out }
-    let h = |i: u64| fv_core::rng::hash(0x5eed_ba1e, day as u64, i, 0x5a1);
-    let mut order: Vec<usize> = (0..8).collect();
-    order.sort_by_key(|&i| h(i as u64));
-    let k = (1 + total / 2_000).min(8) as usize;
-    let w: Vec<i64> = order[..k].iter().map(|&i| 1 + (h(100 + i as u64) % 1000) as i64).collect();
-    let sum: i64 = w.iter().sum();
-    let mut left = total;
-    let mut rem: Vec<(i64, usize)> = Vec::new();
-    for (j, &i) in order[..k].iter().enumerate() {
-        out[i] = total * w[j] / sum;
-        left -= out[i];
-        rem.push((-(total * w[j] % sum), i));
-    }
-    rem.sort();
-    for &(_, i) in rem.iter().take(left as usize) { out[i] += 1 }
-    out
 }
 
 /// Snow lying in the valley, from the scene's own weather (the snow it draws

@@ -259,11 +259,14 @@ fn frost_is_reported_last_and_hides_nothing() {
     assert_eq!(look(20, false, 0), (ice.clone(), false, ice.clone()), "it has lost its air");
     assert_eq!(look(100, true, 0), (ice.clone(), false, ice.clone()), "it's burning");
     assert_eq!(look(100, false, 900_000), (dense.clone(), true, dense), "another fault behind it");
-    // And a whole run carries on to its end, then reports it.
+    // Moist soil put down at −20 °C, which held liquid water to a run's end
+    // before the engine had ice, freezes: nothing is left to report. (No
+    // whole run is known to end in frost now, so that a run carries on
+    // past it and then reports it is only tested by `check_past_frost` above.)
     let sc = Scenario::parse("fv-soak 1\nscene ground 8 8 8 1\nput lo3 lo3 1 1x1x1 solid:3 -20\nstep 1\nstep 5\n").unwrap();
     let (o, frost) = run_past_frost(&sc, &Opts::default()).unwrap();
-    assert_eq!((o.ticks, frost.map(|f| f.kind)), (6, ice.clone()));
-    assert_eq!(run(&sc, &Opts::default()).err().map(|f| f.kind), ice);
+    assert_eq!((o.ticks, frost.map(|f| f.kind)), (6, None));
+    assert_eq!(run(&sc, &Opts::default()).err().map(|f| f.kind), None);
 }
 
 /// A panic's report names the project's functions it came through.

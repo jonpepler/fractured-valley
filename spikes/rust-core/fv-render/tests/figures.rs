@@ -76,11 +76,13 @@ fn no_figures_draws_the_campfire_as_before() {
     // its own front (the lit rule), from 18a548b9638bf61b;
     // and the sky's light coming into the box through its sides, from f48d1880be93ddd3;
     // and a part-full cell's solid being one slab, for light and for heat
-    // (bug 74: 0.2 % of the pixels, by 3 levels at most), from de893c8d574b8eab.
+    // (bug 74: 0.2 % of the pixels, by 3 levels at most), from de893c8d574b8eab;
+    // and drops of mist settling on nothing hotter than boiling (so none on
+    // what burns), from 49b1a7f48e6b4c1b.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "49b1a7f48e6b4c1b");
+        assert_eq!(format!("{:016x}", fnv(&px)), "de768d93911072db");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }
