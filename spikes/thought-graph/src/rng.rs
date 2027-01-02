@@ -1,4 +1,4 @@
-//! Seeded hashing, the only source of chance. Copied from `spikes/brains-talk` (same mixer as
+//! Seeded hashing, the only source of chance. Copied from `spikes/brains-talk` (deleted; last at 45e7c201) (same mixer as
 //! fv-core's `rng`), not depended on.
 
 #[inline]

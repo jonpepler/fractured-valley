@@ -1,6 +1,6 @@
 # Spike: a fox's mind as a modulated thought graph
 
-A fox in a small grounded world, with a mind that is one slow associative graph. Thought spreads through the graph each tick. Hunger, arousal, mood, fatigue and stress change *how* it spreads; they are not nodes. Fast weights on the links hold the recent past as a **backlog** that idle think budget and sleep consolidate, and the size of that backlog *is* the fox's tiredness. A compiled bit-vector form runs the same think. Headless, deterministic, integer maths only, no dependencies. This is a base for later tests, not the engine. It supersedes the memory model of `spikes/brains-talk`; the hash mixer and state hasher are copied from there.
+A fox in a small grounded world, with a mind that is one slow associative graph. Thought spreads through the graph each tick. Hunger, arousal, mood, fatigue and stress change *how* it spreads; they are not nodes. Fast weights on the links hold the recent past as a **backlog** that idle think budget and sleep consolidate, and the size of that backlog *is* the fox's tiredness. A compiled bit-vector form runs the same think. Headless, deterministic, integer maths only, no dependencies. This is a base for later tests, not the engine. It supersedes the memory model of `spikes/brains-talk` (deleted; last at 45e7c201); the hash mixer and state hasher are copied from there.
 
 ```bash
 cargo test --release -- --nocapture --test-threads=1   # 23 tests: outcomes (12), sleep pressure (5), home moves (6)

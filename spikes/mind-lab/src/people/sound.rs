@@ -67,7 +67,7 @@ pub fn blocks(ax: i32, ay: i32, bx: i32, by: i32, tx: i32, ty: i32) -> bool {
     cross * cross <= len2
 }
 
-/// Loudness at `d` cells: `vol · 100 / (100 + d²)` (as in `spikes/brains-talk`).
+/// Loudness at `d` cells: `vol · 100 / (100 + d²)` (as in `spikes/brains-talk` (deleted; last at 45e7c201)).
 pub fn loudness(vol: i32, d2: i32) -> i32 {
     // Stage 4: a negative volume is a **whisper** of that strength: it falls off much faster
     // (clear at 1 cell, sometimes caught at 2 to 5, never beyond).

@@ -6,7 +6,7 @@
 # counts once this workflow's run for its commit is green.
 #
 # "small minds" runs the release tests of the small mind crates beside it (thought-graph, which
-# mind-lab builds on, mind-compaction, spread-kernels, brains-appetite, brains-talk), and
+# mind-lab builds on, mind-compaction, spread-kernels), and
 # mind-lab/gpu and spread-kernels/gpu on Mesa's software Vulkan.
 name: mind-lab
 
@@ -19,8 +19,6 @@ on:
       - 'spikes/thought-graph/**'
       - 'spikes/mind-compaction/**'
       - 'spikes/spread-kernels/**'
-      - 'spikes/brains-appetite/**'
-      - 'spikes/brains-talk/**'
       - 'spikes/rust-core/fv-wounds/**'
       - 'spikes/rust-core/fv-weather/**'
       - 'spikes/rust-core/fv-weather-hourly/**'
@@ -104,8 +102,6 @@ jobs:
             spikes/thought-graph
             spikes/mind-compaction
             spikes/spread-kernels
-            spikes/brains-appetite
-            spikes/brains-talk
             spikes/mind-lab/gpu
             spikes/spread-kernels/gpu
           shared-key: small-minds-release
@@ -119,7 +115,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=()
-          for d in thought-graph mind-compaction spread-kernels brains-appetite brains-talk mind-lab/gpu spread-kernels/gpu; do
+          for d in thought-graph mind-compaction spread-kernels mind-lab/gpu spread-kernels/gpu; do
             echo "::group::$d"
             start=$(date +%s)
             (cd "$d" && cargo test --release --no-fail-fast) || failed+=("$d")

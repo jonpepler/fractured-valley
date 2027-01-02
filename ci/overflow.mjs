@@ -37,7 +37,7 @@ const PARTS = {
   render: ['-p fv-render -p fv-draw --lib --tests'],
   gpu: ['-p fv-gpu --lib --tests -- --test-threads=2'],
   minds: ['spikes/mind-lab: --lib --tests'],
-  'small-minds': ['thought-graph', 'mind-compaction', 'spread-kernels', 'brains-appetite', 'brains-talk', 'mind-lab/gpu', 'spread-kernels/gpu'].map(d => `spikes/${d}:`),
+  'small-minds': ['thought-graph', 'mind-compaction', 'spread-kernels', 'mind-lab/gpu', 'spread-kernels/gpu'].map(d => `spikes/${d}:`),
   wildlife: ['spikes/wildlife: --lib --tests', 'spikes/life-soak:'],
   others: [
     ...['drainage', 'water', 'single-model'].map(d => `spikes/${d}:`),

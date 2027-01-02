@@ -3,8 +3,6 @@
 # otherwise still pass. Moving a job on purpose? Change its line here in the
 # same commit (`node ci/coverage/check.mjs --jobs` prints the lines).
 # what	workflow and job
-spikes/brains-appetite	mind-lab.yml small-minds
-spikes/brains-talk	mind-lab.yml small-minds
 spikes/drainage	built-on-engine.yml test
 spikes/life-soak	soak.yml life
 spikes/mind-compaction	mind-lab.yml small-minds

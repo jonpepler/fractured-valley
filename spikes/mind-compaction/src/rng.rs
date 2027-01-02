@@ -1,5 +1,5 @@
 //! Seeded hashing, the only source of chance. Copied from `spikes/thought-graph` (itself from
-//! `spikes/brains-talk`), not depended on.
+//! `spikes/brains-talk` (deleted; last at 45e7c201)), not depended on.
 
 #[inline]
 pub fn mix(mut z: u64) -> u64 {

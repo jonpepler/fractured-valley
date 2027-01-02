@@ -20,6 +20,5 @@ Early days: this repo currently holds spikes, small experiments that inform the 
 | Spike | What it explores |
 |---|---|
 | `spikes/rust-core` | The Rust engine (fv-core), its WebAssembly build and browser sandbox (fv-wasm, fv-sandbox, `web/`), the GPU path (fv-gpu) and the renderer (fv-render) |
-| `spikes/brains-appetite` | One person whose appetite habit lags their activity after an injury: body model, utility brain, nightly retrospection; headless and exact (`cargo test --release`) |
 
 Two early TypeScript spikes, `spikes/voxel-sandbox` (the first sandbox, with its cross-browser check) and `spikes/cell-step-bench` (the same cell rules in TypeScript and Rust, timed), were retired on 23 December 2026: the Rust engine replaced them. They live in this repo's history: `git show 33c97cd:spikes/voxel-sandbox/package.json`, or `git checkout 33c97cd -- spikes/voxel-sandbox` to bring one back.
