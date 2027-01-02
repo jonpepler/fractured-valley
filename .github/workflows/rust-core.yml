@@ -82,71 +82,77 @@ jobs:
         with:
           node-version: 22
       - name: Build the WebAssembly and the pages
+        id: build
         working-directory: spikes/rust-core/web
         run: |
           npm ci --no-audit --no-fund
           bash scripts/build.sh
       - name: Install browsers
+        id: browsers
         working-directory: spikes/rust-core/web
         run: npx playwright install --with-deps chromium firefox webkit
+      # Each test below goes on when one before it fails (the job still ends
+      # red), so one failing test can't hide the rest (lead, 2 Jan: the sound
+      # test's coin toss skipped the sandbox, GPU and compare steps).
       - name: Determinism (Chromium, Firefox, WebKit vs native)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' }}
         working-directory: spikes/rust-core/web
         run: node tests/determinism.mjs --out ../../../results
       - name: Threads (4 workers via the service worker, Chromium)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core/web
         run: node tests/threads.mjs
       - name: Every first visit becomes cross-origin isolated (threads; Chromium and WebKit)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core/web
         run: |
           node tests/isolation.mjs
           node tests/isolation.mjs webkit
       - name: Peers (late join + split ticks + spot-check, Chromium)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core/web
         run: node tests/peers.mjs
       - name: Sandbox late join (save, load in a second page, 30 ticks in lockstep with equal digests; Chromium and WebKit)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core/web
         run: |
           node tests/sandbox-join.mjs
           node tests/sandbox-join.mjs webkit
       - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; the generated valley; quick benchmark; Chromium and WebKit)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core/web
         run: |
           node tests/sandbox.mjs --out ../../../results
           BROWSER=webkit node tests/sandbox.mjs --out ../../../results
       - name: Sound in the sandbox (off until a click, plays, mutes, stops, no clicks; Chromium)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core/web
         run: |
           node tests/sound-worklet-node.mjs
           node tests/sound-pace-node.mjs
           node tests/sound.mjs
       - name: Sandbox tests (screen decode, turns, picking)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-sandbox
       # (The software Vulkan as the fv-gpu job sets it up: the browser's
       # WebGPU check ran after it when both were in this job.)
       - name: Software Vulkan for the GPU path in the browser (Linux)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
           echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
       - name: GPU path in the browser (Chromium WebGPU equals the CPU, word for word)
         # Last, so a failure here can't hide the threads and peers results.
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core
         run: |
           mkdir -p fv-gpu/web/data
           SCENE=campfire cargo run --release -p fv-gpu --example dump_phase -- fv-gpu/web/data
           QUERY='?reps=1' NODE_PATH=web/node_modules node fv-gpu/web/test.cjs
       - name: The valley's timing page (its whole tick with the card in Chromium equals the CPU's; built by build.sh above)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.browsers.outcome == 'success' && runner.os == 'Linux' }}
         working-directory: spikes/rust-core
         run: NODE_PATH=web/node_modules node fv-gpu-time/web/test.cjs web/dist/gpu-time.html
       - name: Every result here agrees (the compare job does this across machines)

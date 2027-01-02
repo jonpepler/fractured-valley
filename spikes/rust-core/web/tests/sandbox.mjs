@@ -108,7 +108,9 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if
 
 const engine = process.env.BROWSER ?? 'chromium'
 const browser = engine === 'chromium' ? await pw.chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] }) : await pw[engine].launch()
+const LAST_RESORT_PW = 15 * 60_000 // clicks and waits on a loaded machine (bug 190)
 const page = await (await browser.newContext({ viewport: { width: 1100, height: 700 } })).newPage()
+page.setDefaultTimeout(LAST_RESORT_PW)
 const errors = []
 page.on('pageerror', e => { errors.push(e.message); console.error(`page: ${e.message}`) })
 page.on('console', m => { if (m.type() === 'error') console.log(`  console: ${m.text()}`) })
@@ -116,8 +118,15 @@ page.on('console', m => { if (m.type() === 'error') console.log(`  console: ${m.
 // (The first load reloads itself once the service worker is in: an
 // evaluate across that navigation throws, so treat it as "not yet".)
 const look = () => page.evaluate(() => ({ s: window.sandbox?.stats ?? null, err: window.error ?? null })).catch(() => ({ s: null, err: null }))
-const until = async (what, f, timeout = 300_000) => {
+// Waits for what a click or the clock causes, counted in ticks of the world:
+// `ticks` is how many may pass without it before it's a failure (bug 190, 2
+// Jan: on a loaded machine a slow tick held a click past a 30 s limit). A
+// wait for the page itself, or for a count of ticks, has none. `last` is a
+// last resort in real time, far longer, so a true hang still fails.
+const LAST_RESORT = 15 * 60_000
+const until = async (what, f, { ticks = Infinity, last = LAST_RESORT } = {}) => {
   const t0 = Date.now()
+  let tick0 = null
   for (;;) {
     const { s, err } = await look()
     if (err) throw new Error(`${what}: page error: ${err}`)
@@ -127,14 +136,16 @@ const until = async (what, f, timeout = 300_000) => {
     if (errors.length) throw new Error(`${what}: the page crashed: ${errors[0]}`)
     // Each step's time, so a slowdown shows in the CI log.
     if (s && f(s)) { console.log(`  step ${what}: ${Date.now() - t0} ms (tick ${s.tick})`); return s }
-    if (Date.now() - t0 > timeout) throw new Error(`${what}: timed out (last stats ${JSON.stringify(s)})`)
+    if (s && tick0 === null) tick0 = s.tick
+    if (s && s.tick - tick0 > ticks) throw new Error(`${what}: not after ${s.tick - tick0} ticks of the world (last stats ${JSON.stringify(s)})`)
+    if (Date.now() - t0 > last) throw new Error(`${what}: timed out after ${last / 60_000} min (last stats ${JSON.stringify(s)})`)
     await page.waitForTimeout(100)
   }
 }
 
 try {
   await page.goto(`${server.url}index.html?autostart=1&scene=ground&size=24,24,16&threads=2&webgl=1&speed=1`)
-  let s = await until('first view', s => s.tick >= 1, 120_000)
+  let s = await until('first view', s => s.tick >= 1)
   const info = await page.evaluate(() => ({ iso: crossOriginIsolated, build: window.sandbox.build, threads: window.sandbox.threads, backend: window.sandbox.backend }))
   console.log(`  ${JSON.stringify(info)}`)
   check(info.iso === true, 'cross-origin isolated (service worker)')
@@ -147,7 +158,7 @@ try {
   const before = s.edits
   await page.click('button[data-tool="place"]')
   await page.mouse.click(mid.x, mid.y)
-  s = await until('placed', s => s.edits > before, 20_000)
+  s = await until('placed', s => s.edits > before, { ticks: 100 })
   check(s.edits > before, `place: ${s.edits - before} edit(s) from a click`)
 
   // A person (when this build has them): placed by a click beside the
@@ -157,13 +168,13 @@ try {
     const placed = s.edits
     await page.click('button[data-tool="body"]')
     await page.mouse.click(side.x, side.y)
-    s = await until('person placed', s => s.edits > placed, 20_000)
-    const seen = await page.waitForFunction(() => (window.sandbox.figures ?? 0) >= 1, null, { timeout: 20_000 }).then(() => true, () => false)
+    s = await until('person placed', s => s.edits > placed, { ticks: 100 })
+    const seen = await page.waitForFunction(() => (window.sandbox.figures ?? 0) >= 1, null, { timeout: LAST_RESORT_PW }).then(() => true, () => false)
     check(seen, `person: placed and drawn (${await page.evaluate(() => window.sandbox.figures ?? 0)} figure)`)
     await page.click('button[data-tool="walk"]')
     await page.mouse.click(side.x + box.width / 4, side.y + box.height / 8)
     const t0 = s.tick
-    s = await until('person walking', s => s.tick >= t0 + 40, 60_000)
+    s = await until('person walking', s => s.tick >= t0 + 40)
     check(await page.evaluate(() => window.sandbox.figures) === 1, 'person: still drawn after 40 ticks of walking')
     await page.click('button[data-tool="place"]')
   }
@@ -173,7 +184,7 @@ try {
     const planted = s.edits
     await page.click('button[data-tool="plant"]')
     await page.mouse.click(mid.x + box.width / 6, mid.y + box.height / 10)
-    s = await until('tree planted', s => s.edits > planted, 20_000)
+    s = await until('tree planted', s => s.edits > planted, { ticks: 100 })
     check(s.edits > planted, 'plant: a seedling from a click')
     await page.click('button[data-tool="place"]')
   }
@@ -185,8 +196,8 @@ try {
   if (await page.locator('#dies').isVisible()) {
     const alive = s.edits
     await page.click('#dies')
-    s = await until('person died', s => s.edits > alive, 20_000)
-    const gone = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 0, null, { timeout: 20_000 }).then(() => true, () => false)
+    s = await until('person died', s => s.edits > alive, { ticks: 100 })
+    const gone = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 0, null, { timeout: LAST_RESORT_PW }).then(() => true, () => false)
     check(s.edits > alive && gone, `person: died and lies as flesh (${await page.evaluate(() => window.sandbox.figures ?? 0)} figures standing)`)
   }
 
@@ -197,10 +208,10 @@ try {
     await page.click('button[data-tool="animal"]')
     check(await page.locator('#kind').inputValue() === 'roe deer', 'animal: a roe deer is on offer')
     await page.mouse.click(mid.x - box.width / 6, mid.y)
-    s = await until('animal placed', s => s.edits > was, 20_000)
+    s = await until('animal placed', s => s.edits > was, { ticks: 100 })
     const t0 = s.tick
-    s = await until('animal living', s => s.tick >= t0 + 40, 60_000)
-    const n = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 1, null, { timeout: 20_000 }).then(() => true, () => false)
+    s = await until('animal living', s => s.tick >= t0 + 40)
+    const n = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 1, null, { timeout: LAST_RESORT_PW }).then(() => true, () => false)
     check(n, 'animal: drawn, 40 ticks on')
     const back = await page.evaluate(async () => { const r = await window.sandbox.save(); return { n: r.bytes?.byteLength ?? 0, error: r.error, live: r.bytes ? new TextDecoder('latin1').decode(r.bytes).includes('FVLV') : false } })
     check(back.n > 0 && back.live, `animal: in the save with its mind (${back.n} bytes ${back.error})`)
@@ -213,7 +224,7 @@ try {
     const skipped = s.edits
     const t0 = Date.now()
     await page.click('#skipSeason')
-    s = await until('season skipped', s => s.edits > skipped, 60_000)
+    s = await until('season skipped', s => s.edits > skipped, { ticks: 200 })
     check(s.edits > skipped, `skip a season (${Date.now() - t0} ms)`)
   }
 
@@ -226,7 +237,7 @@ try {
   await page.mouse.move(mid.x, mid.y)
   await page.mouse.down()
   await page.mouse.up()
-  s = await until('tapped', s => s.edits >= tapped + 6, 20_000)
+  s = await until('tapped', s => s.edits >= tapped + 6, { ticks: 100 })
   await page.waitForTimeout(1000)
   s = (await look()).s ?? s
   check(s.edits - tapped >= 6, `ignite tap: ${s.edits - tapped} ticks of flame (at least 6)`)
@@ -236,18 +247,18 @@ try {
   const lit = s.edits
   await page.mouse.move(mid.x + box.width / 6, mid.y)
   await page.mouse.down()
-  s = await until('held 2 s', s => s.edits >= lit + 40, 60_000)
+  s = await until('held 2 s', s => s.edits >= lit + 40, { ticks: 200 })
   await page.mouse.up()
-  s = await until('grass alight', s => s.lit > 0, 30_000).catch(() => s)
+  s = await until('grass alight', s => s.lit > 0, { ticks: 200 }).catch(() => s)
   check(s.edits - lit >= 40 && s.lit > 0, `ignite: ${s.edits - lit} ticks of flame, ${s.lit} cells alight`)
 
   // Run to tick 100 (and a bit, at 4×).
   await page.selectOption('#speed', '4')
-  s = await until('100 ticks', s => s.tick >= 100, 600_000)
+  s = await until('100 ticks', s => s.tick >= 100)
   // While running, the books are worked out a few times a second
   // (books_tick says which tick); paused, they're the tick's own.
   await page.click('#pause')
-  s = await until('books at the paused tick', s => s.books_tick === s.tick, 60_000)
+  s = await until('books at the paused tick', s => s.books_tick === s.tick)
   check(s.energy_gap === '0', `energy gap 0 at tick ${s.tick} (${s.energy_gap})`)
   check(s.mass_gap === '0', `mass gap 0 (${s.mass_gap})`)
   check(s.first_impossible === null, `nothing impossible (${s.first_impossible})`)
@@ -268,7 +279,7 @@ try {
   // falls back to WebGL2): hidden and shown, then its context lost. A lost
   // context ends the wait for its frame and is reported on the page.
   await page.goto(`${server.url}index.html?autostart=1&scene=ground&size=24,24,16&threads=2&speed=1`)
-  await until('default path: first view', s => s.tick >= 1, 120_000)
+  await until('default path: first view', s => s.tick >= 1)
   await page.waitForFunction(() => (window.sandbox.drawn ?? 0) > 2, null, { timeout: 60_000, polling: 50 })
   const dflt = await page.evaluate(() => window.sandbox.backend)
   await hideShow(page, `default path (${dflt})`)
@@ -291,7 +302,7 @@ try {
   // The generated valley on two levels: a flame held where the canvas's
   // middle points refines the bricks round it; the books stay exact.
   await page.goto(`${server.url}index.html?autostart=1&scene=generated&metres=16&threads=2&webgl=1&speed=4`)
-  s = await until('valley: first view', s => s.tick >= 1 && s.levels, 180_000)
+  s = await until('valley: first view', s => s.tick >= 1 && s.levels)
   check(s.levels.absent > 0, `valley: most bricks not resident at the start (${JSON.stringify(s.levels)})`)
   await page.waitForTimeout(500)
   await page.click('button[data-tool="ignite"]')
@@ -301,9 +312,9 @@ try {
   await page.waitForTimeout(3000)
   await page.mouse.up()
   await page.click('#tint')
-  s = await until('valley: 100 ticks', s => s.tick >= 100, 900_000)
+  s = await until('valley: 100 ticks', s => s.tick >= 100)
   await page.click('#pause')
-  s = await until('valley: books at the paused tick', s => s.books_tick === s.tick, 60_000)
+  s = await until('valley: books at the paused tick', s => s.books_tick === s.tick)
   check(s.energy_gap === '0' && s.mass_gap === '0', `valley: gaps 0 at tick ${s.tick} (${s.energy_gap}/${s.mass_gap})`)
   check(s.first_impossible === null, `valley: nothing impossible (${s.first_impossible})`)
   check(s.levels.fine > 0, `valley: bricks refined round the flame (${JSON.stringify(s.levels)})`)
@@ -316,8 +327,8 @@ try {
   if (await page.locator('#skipSeason').isVisible()) {
     const skipped = s.edits, t0 = Date.now()
     await page.click('#skipSeason')
-    s = await until('valley: season skipped', s => s.edits > skipped, 300_000)
-    s = await until('valley: books after the skip', s => s.books_tick === s.tick && s.edits > skipped, 60_000)
+    s = await until('valley: season skipped', s => s.edits > skipped, { ticks: 200 })
+    s = await until('valley: books after the skip', s => s.books_tick === s.tick && s.edits > skipped, { ticks: 200 })
     check(s.energy_gap === '0' && s.mass_gap === '0' && s.first_impossible === null, `valley: a season skipped in ${Date.now() - t0} ms, gaps ${s.energy_gap}/${s.mass_gap}, impossible ${s.first_impossible}`)
   }
 

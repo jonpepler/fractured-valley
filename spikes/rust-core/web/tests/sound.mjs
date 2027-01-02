@@ -100,17 +100,29 @@ try {
   for (let k = 0; k < 50; k++) { queued = Math.max(queued, (await sound()).queued); await page.waitForTimeout(100) }
   check(queued <= 6, `at most ${queued} ticks wait to be played (≤ 6)`)
 
-  // Zoomed in it is louder, and out again quieter (the fire itself goes on as it likes,
-  // so near is heard both before and after).
-  const loudness = async () => { let e = 0; await page.waitForTimeout(700); for (let k = 0; k < 30; k++) { e += (await sound()).rms ** 2; await page.waitForTimeout(100) } return Math.sqrt(e / 30) }
+  // Zoomed in it is louder. The fire itself wavers and then dies (by three
+  // times within seconds on 2 Jan, bug 189; locally one reading out came in
+  // a burst as loud as near, at the same turn in each of three runs), so
+  // near and out are heard in turn, six times each, and compared pair by
+  // pair: the middle of the six ratios must be at least 2, so one burst
+  // can't decide it either way. A pair with both silent (the fire out) says
+  // nothing and is left out; at least four must count. The bar stays at twice
+  // as loud: the ears stay 1.6 m over the ground looked at and zoom changes
+  // how wide the view is (sound_view's width), so there is no plain
+  // distance to work it from.
+  const loudness = async () => { let e = 0; await page.waitForTimeout(700); for (let k = 0; k < 15; k++) { e += (await sound()).rms ** 2; await page.waitForTimeout(100) } return Math.sqrt(e / 15) }
   const zoom = async (button, times) => { for (let k = 0; k < times; k++) await page.evaluate(b => document.querySelector(b).click(), button) }
   await zoom('#zoomIn', 15)
-  const near = [await loudness()]
-  await zoom('#zoomOut', 9)
-  const out = await loudness()
-  await zoom('#zoomIn', 15)
-  near.push(await loudness())
-  check(Math.min(...near) > 2 * out, `zoomed in is louder (${near.map(v => v.toExponential(1)).join(' and ')} against ${out.toExponential(1)})`)
+  const pairs = []
+  for (let k = 0; k < 6; k++) {
+    const near = await loudness()
+    await zoom('#zoomOut', 9)
+    const out = await loudness()
+    await zoom('#zoomIn', 9)
+    if (near > 0 || out > 0) pairs.push(out > 0 ? near / out : Infinity)
+  }
+  const middle = [...pairs].sort((a, b) => a - b)[Math.floor(pairs.length / 2)]
+  check(pairs.length >= 4 && middle >= 2, `zoomed in is louder (near over out, pair by pair: ${pairs.map(r => r.toPrecision(2)).join(', ')}; middle ${middle?.toPrecision(2)}, at least 2)`)
 
   // Volume at 0 mutes.
   await page.locator('#volume').fill('0')
