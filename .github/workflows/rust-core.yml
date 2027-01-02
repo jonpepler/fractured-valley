@@ -208,6 +208,8 @@ jobs:
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
           cargo test --release -p fv-wasm --features bodies,rot,plants,sound --lib --test valley --test split
+          # The game under the sandbox (fv-game: its tick and its saves).
+          cargo test --release -p fv-game --features bodies,rot,plants,lives
           # Damaged saves, a few minutes of them (an hour nightly: slow-tests.yml).
           cargo test --release -p fv-wasm --features bodies,rot,plants --test damage
 

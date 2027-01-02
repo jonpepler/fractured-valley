@@ -10,6 +10,7 @@
 
 #[cfg(feature = "plants")]
 pub mod snow;
+pub mod save;
 pub mod valley;
 
 use fv_core::sim::{Command, Scheduled, Sim};
@@ -24,62 +25,63 @@ pub type Came = (u64, ());
 /// page's sound and speech).
 pub type Each<'a> = &'a mut dyn FnMut(&Game);
 
-/// A world and everything living in it. (Its fields are open only until saving moves here too.)
+/// A world and everything living in it. Nothing outside reaches
+/// in: an edit goes through it, and what it holds is there to read.
 pub struct Game {
-    #[doc(hidden)] pub sim: Sim,
+    sim: Sim,
     /// The generated valley it is, if it is one.
-    #[doc(hidden)] pub place: Option<valley::Place>,
+    place: Option<valley::Place>,
     /// In the valley, edits waiting for their ground to be refined: sent again then.
-    #[doc(hidden)] pub waiting: Vec<Command>,
+    waiting: Vec<Command>,
     /// The next sequence number for a command on tick `seq_tick`.
-    #[doc(hidden)] pub seq: u32,
-    #[doc(hidden)] pub seq_tick: u64,
-    #[doc(hidden)] pub edits: u64,
+    seq: u32,
+    seq_tick: u64,
+    edits: u64,
     /// Goes up whenever the plants look different: whoever draws them looks again.
-    #[doc(hidden)] pub looks: u64,
+    looks: u64,
     /// People and animals, once one is placed; stepped after every tick.
     #[cfg(feature = "bodies")]
-    #[doc(hidden)] pub bodies: Option<fv_body::Bodies>,
+    bodies: Option<fv_body::Bodies>,
     /// Minds living in some of those bodies (WO35), while there are any;
     /// stepped at the end of every tick.
     #[cfg(feature = "lives")]
-    #[doc(hidden)] pub lives: Option<fv_lives::Lives>,
+    lives: Option<fv_lives::Lives>,
     /// The person placed last: the one "walk here" sends.
     #[cfg(feature = "bodies")]
-    #[doc(hidden)] pub last_body: Option<u64>,
+    last_body: Option<u64>,
     /// In the valley, people whose deaths wait for the ground under them
     /// to be refined to 10 cm (`body_dies`), and the ticks each has waited.
     #[cfg(all(feature = "bodies", feature = "rot"))]
-    #[doc(hidden)] pub dying: Vec<(u64, u32)>,
+    dying: Vec<(u64, u32)>,
     /// Rot and mould (WO22), from the first skip ahead; stepped after every
     /// tick. With the edit count it last took in new dead matter at.
     #[cfg(feature = "rot")]
-    #[doc(hidden)] pub rot: Option<(fv_rot::Rot, u64)>,
+    rot: Option<(fv_rot::Rot, u64)>,
     /// In the valley, cells a tool's edit wrote (and the cell under each),
     /// for rot to take once their brick is at 10 cm and the edit has landed
     /// (a scan of the whole valley per edit would cost a quarter second).
     #[cfg(feature = "rot")]
-    #[doc(hidden)] pub rot_edits: Vec<[usize; 3]>,
+    rot_edits: Vec<[usize; 3]>,
     /// Plants (WO25), from the first tree planted or day grown.
     #[cfg(feature = "plants")]
-    #[doc(hidden)] pub flora: Option<fv_plants::flora::Flora>,
+    flora: Option<fv_plants::flora::Flora>,
     /// The edit count the flora's columns were last fitted to.
     #[cfg(feature = "plants")]
-    #[doc(hidden)] pub flora_edits: u64,
+    flora_edits: u64,
     /// In the valley, plantings waiting for their ground to be refined
     /// (cell x, y, species, ticks waited): tried again after each tick.
     #[cfg(feature = "plants")]
-    #[doc(hidden)] pub planting: Vec<(usize, usize, u8, u32)>,
+    planting: Vec<(usize, usize, u8, u32)>,
     /// The live soil matter last handed to rot (roots, reserves, seeds),
     /// by cell: rot leaves it alone.
     #[cfg(all(feature = "plants", feature = "rot"))]
-    #[doc(hidden)] pub live_last: std::collections::BTreeMap<[usize; 3], i64>,
+    live_last: std::collections::BTreeMap<[usize; 3], i64>,
     /// The next day of the plants' calendar whose weather rot hasn't had yet.
     #[cfg(all(feature = "plants", feature = "rot"))]
-    #[doc(hidden)] pub rain_day: u64,
+    rain_day: u64,
     /// How far lying snow has got, while it is on ([`Game::lie_snow`]).
     #[cfg(feature = "plants")]
-    #[doc(hidden)] pub snow: Option<snow::Clock>,
+    snow: Option<snow::Clock>,
 }
 
 impl Game {
@@ -102,6 +104,36 @@ impl Game {
     }
 
     pub fn sim(&self) -> &Sim { &self.sim }
+    #[cfg(feature = "bodies")]
+    pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.bodies.as_ref() }
+    #[cfg(feature = "lives")]
+    pub fn lives(&self) -> Option<&fv_lives::Lives> { self.lives.as_ref() }
+    #[cfg(feature = "rot")]
+    pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
+    #[cfg(feature = "plants")]
+    pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.flora.as_ref() }
+    /// The day of the plants' calendar rot's weather has reached.
+    #[cfg(all(feature = "plants", feature = "rot"))]
+    pub fn rain_day(&self) -> u64 { self.rain_day }
+    /// How many edits it has had: tools' and its own.
+    pub fn edits(&self) -> u64 { self.edits }
+    /// Goes up whenever the plants look different: whoever draws them looks again then.
+    pub fn looks(&self) -> u64 { self.looks }
+
+    /// The mean wind it sits in, mm/s along x and y.
+    pub fn set_wind(&mut self, x: i64, y: i64) { self.sim.flow.wind_mean = [x, y] }
+    /// Brings everything still owed to this tick in, before it is read or changed between ticks.
+    pub fn sync(&mut self) { self.sim.sync() }
+
+    // Doors for setting up a run or a test, past the order of a tick. Never in the game.
+    #[doc(hidden)]
+    pub fn sim_mut(&mut self) -> &mut Sim { &mut self.sim }
+    #[doc(hidden)]
+    #[cfg(feature = "bodies")]
+    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.bodies.as_mut() }
+    #[doc(hidden)]
+    #[cfg(feature = "plants")]
+    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.flora.as_mut() }
 
     /// The generated valley it is, if it is one.
     pub fn place(&self) -> Option<&valley::Place> { self.place.as_ref() }
@@ -234,7 +266,7 @@ impl Game {
     /// Minds whose bodies have gone go too; with the last of them the
     /// sandbox is as if there had been none.
     #[cfg(feature = "lives")]
-    pub fn bury(&mut self) {
+    fn bury(&mut self) {
         let (Some(l), Some(b)) = (self.lives.as_mut(), self.bodies.as_mut()) else { return };
         l.bury(b);
         if l.list.is_empty() { self.lives = None; b.day = Default::default() }

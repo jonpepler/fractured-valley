@@ -12,6 +12,7 @@ spikes/rust-core/fv-body	rust-core.yml fv-body, rust-core.yml small-crates-mac
 spikes/rust-core/fv-core	rust-core.yml fv-core, rust-core.yml fv-core-heavy, soak.yml debugfuzz
 spikes/rust-core/fv-draw	rust-core.yml fv-render
 spikes/rust-core/fv-figure-lab	figure-lab.yml fv-figure-lab
+spikes/rust-core/fv-game	rust-core.yml fv-wasm
 spikes/rust-core/fv-gpu	rust-core.yml fv-gpu
 spikes/rust-core/fv-gpu-time	rust-core.yml fv-gpu
 spikes/rust-core/fv-lives	figure-lab.yml fv-figure-lab

@@ -31,6 +31,7 @@ const PARTS = {
     '-p fv-wasm',
     '-p fv-wasm --features bodies,rot,plants,sound --lib --test bodies --test rot --test plants --test sandbox --test save --test valley --test split --test rot_valley',
     '-p fv-wasm --features bodies,rot,plants --test damage',
+    '-p fv-game --features bodies,rot,plants,lives',
   ],
   core: ['-p fv-core --lib --bins --tests'],
   soak: ['-p fv-soak --lib --test harness --test repros -- --test-threads=2'],
