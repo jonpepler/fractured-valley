@@ -55,7 +55,9 @@ const GRASS_FK: usize = 0;
 /// What her body is doing about what she chose.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Doing {
+    /// On her feet, her head up, watching.
     Stand,
+    /// Asleep, or awake and resting.
     Lie,
     Walk(Walk),
     /// To the meal, then cropping: where she is going, if she is.
@@ -275,8 +277,10 @@ impl Roe {
                 let b = g.tiles[t].best;
                 Doing::Graze { to: Some(Walk::to([b[0] * CELL + CELL / 2, b[1] * CELL + CELL / 2], now)), patch, tufts: 0, next: None }
             }
-            Action::Sleep => Doing::Lie,
-            // (Flight and the rest: nothing she senses yet can bring them on.)
+            // (An animal's `Stay` is rest, as in the animals' valley: a roe lies down to chew.
+            // Watching has its own words, `Freeze` and `Hold`.)
+            Action::Sleep | Action::Stay => Doing::Lie,
+            // (`Freeze` and `Hold`, and flight and the rest: nothing she senses yet can bring them on.)
             _ => Doing::Stand,
         };
         if new == self.doing { return }

@@ -65,7 +65,7 @@ fn live(ticks: u64) -> All {
 /// the order to get up gone by unheard, she gets up.
 #[test]
 fn an_order_her_body_refuses_is_given_again() {
-    for (chose, doing, pose) in [(Action::Sleep, Doing::Lie, Posture::Bedded), (Action::Stay, Doing::Stand, Posture::Alert)] {
+    for (chose, doing, pose) in [(Action::Sleep, Doing::Lie, Posture::Bedded), (Action::Freeze, Doing::Stand, Posture::Alert)] {
         let mut a = live(900);
         // (Just after she has thought, so that nothing she thinks next changes it.)
         let ready = |a: &All| (a.0.world.tick + a.2.list[0].id * 37) % BEAT == 1 && matches!(a.1.list[0].mode, Mode::Graze(_));
@@ -80,6 +80,26 @@ fn an_order_her_body_refuses_is_given_again() {
         run(&mut a, 1);
         assert!(!matches!(a.1.list[0].mode, Mode::Posture(_)), "she gets up: {:?}", a.1.list[0].mode);
     }
+}
+
+/// Between her meals she rests, and lies down for it: whenever her mind has said for a while that
+/// she stays, she lies. (She used to stand with her head up for it, seven hours a day.)
+#[test]
+fn she_lies_down_to_rest() {
+    let mut a = place();
+    // (Put down with a full belly: an empty one keeps her eating for three hours first.)
+    a.1.list[0].stomach_mass = fv_body::drink::stomach_max(&a.1.list[0]);
+    let (mut since, mut rested) = (0, 0);
+    for _ in 0..60 {
+        run(&mut a, BEAT);
+        let stays = a.2.list[0].chose == Action::Stay;
+        since = if stays { since + 1 } else { 0 };
+        if since < 3 { continue }
+        assert!(matches!(&a.1.list[0].mode, Mode::Posture(p) if p.posture == Posture::Bedded), "she rests: {:?}", a.1.list[0].mode);
+        rested += 1;
+        if rested == 20 { return }
+    }
+    panic!("she never rested in a quarter of an hour");
 }
 
 /// Hungry and with grass all about, she chooses to eat, and does; and once more, the same.
