@@ -5,7 +5,7 @@ use fv_mind_lab::habits::{data, kit, study};
 use std::hash::{Hash, Hasher};
 
 /// Pinned: generated worlds only (the village rows move with the village's own code).
-// (The roamer's row went with the route lab, `habits::routes`, on 2 Jan 2027.)
+// (The roamer's row went with the route lab, `habits::routes`, on 2 Jan 2027 (last at 84d82b96).)
 const PINS: [u64; 3] = [0x7bd9db872f317c22, 0x274e96956d3b91be, 0xb55497f1d35647c8];
 
 #[test]
