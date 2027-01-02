@@ -1,6 +1,6 @@
-//! The nightly speed check (brief 27, lead 1 Jan): a few set scenes in the
-//! 50 m valley, each from a fixed seed, with the work each tick does counted
-//! (the same on every machine) and its time measured beside a fixed sum timed
+//! The nightly speed check (brief 27, lead 1 Jan): a few set scenes in a
+//! generated valley (50 m unless named), each from a fixed seed, with the
+//! work each tick does counted (the same on every machine) and its time measured beside a fixed sum timed
 //! on the same machine (so a slow machine doesn't read as a slow game).
 //!
 //! Work, per scene, the most in any tick: level bricks (the coarse flow's
@@ -29,6 +29,8 @@ const TPS: u32 = 20;
 /// built from seed 1, about a spot near its middle).
 pub struct SpeedScene {
     pub name: &'static str,
+    /// The valley's size (m).
+    pub metres: u16,
     pub minutes: f64,
     pub lay: fn(&mut Sandbox, [i32; 3]),
     /// Done before each tick (its number from 0), such as a flame held to a cell.
@@ -63,50 +65,54 @@ fn on_ground(s: &Sandbox, x: i32, y: i32) -> [i32; 3] { [x, y, s.ground(x, y) + 
 
 fn person(s: &mut Sandbox, at: [i32; 3], posture: Option<Posture>) -> u64 { s.place_build(at[0] as i64, at[1] as i64, at[2] as i64, Build::MAN, posture) }
 
+fn wood_pile(s: &mut Sandbox, c: [i32; 3]) {
+    // A 40 cm square of kindling, wood over it.
+    let g = on_ground(s, c[0], c[1]);
+    let _ = s.put_box(g[0], g[1], g[2], g[0] + 3, g[1] + 3, g[2], "solid", KINDLING, true, 0, 15.0);
+    let _ = s.put_box(g[0], g[1], g[2] + 1, g[0] + 3, g[1] + 3, g[2] + 1, "solid", WOOD, true, 0, 15.0);
+}
+
+fn light_pile(s: &mut Sandbox, c: [i32; 3], t: u32) {
+    // Lit at four points: a flame held to each for 3 s, 500 J a
+    // tick, as the sandbox's ignite tool does.
+    if t >= 60 { return }
+    let g = on_ground(s, c[0], c[1]);
+    for (dx, dy) in [(0, 0), (2, 1), (1, 3), (3, 2)] { s.heat(g[0] + dx, g[1] + dy, g[2] - 2, 500); }
+}
+
 const NONE: fn(&mut Sandbox, [i32; 3], u32) = |_, _, _| {};
 
 /// The scenes, in the order they run.
 pub fn scenes() -> Vec<SpeedScene> {
     vec![
-        SpeedScene { name: "empty", minutes: 1.0, lay: |_, _| {}, each: NONE },
-        SpeedScene { name: "person-standing", minutes: 3.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); }, each: NONE },
-        SpeedScene { name: "ten-deer-lying", minutes: 3.0, lay: |s, c| {
+        SpeedScene { name: "empty", metres: 50, minutes: 1.0, lay: |_, _| {}, each: NONE },
+        SpeedScene { name: "person-standing", metres: 50, minutes: 3.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); }, each: NONE },
+        SpeedScene { name: "ten-deer-lying", metres: 50, minutes: 3.0, lay: |s, c| {
             for k in 0..10 {
                 let g = on_ground(s, c[0] + 4 * (k % 5), c[1] + 6 * (k / 5));
                 s.place_build(g[0] as i64, g[1] as i64, g[2] as i64, Build::DEER, Some(Posture::Bedded));
             }
         }, each: NONE },
-        SpeedScene { name: "walker", minutes: 2.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); s.walk_to(c[0] + 150, c[1], false); }, each: NONE },
-        SpeedScene { name: "campfire", minutes: 2.0, lay: |s, c| {
-            // A 40 cm square of kindling, wood over it.
-            let g = on_ground(s, c[0], c[1]);
-            let _ = s.put_box(g[0], g[1], g[2], g[0] + 3, g[1] + 3, g[2], "solid", KINDLING, true, 0, 15.0);
-            let _ = s.put_box(g[0], g[1], g[2] + 1, g[0] + 3, g[1] + 3, g[2] + 1, "solid", WOOD, true, 0, 15.0);
-        }, each: |s, c, t| {
-            // Lit at four points: a flame held to each for 3 s, 500 J a
-            // tick, as the sandbox's ignite tool does.
-            if t >= 60 { return }
-            let g = on_ground(s, c[0], c[1]);
-            for (dx, dy) in [(0, 0), (2, 1), (1, 3), (3, 2)] { s.heat(g[0] + dx, g[1] + dy, g[2] - 2, 500); }
-        } },
-        SpeedScene { name: "unlit-wood", minutes: 2.0, lay: |s, c| {
-            // The campfire's kindling and wood, never lit: what placing them alone costs.
-            let g = on_ground(s, c[0], c[1]);
-            let _ = s.put_box(g[0], g[1], g[2], g[0] + 3, g[1] + 3, g[2], "solid", KINDLING, true, 0, 15.0);
-            let _ = s.put_box(g[0], g[1], g[2] + 1, g[0] + 3, g[1] + 3, g[2] + 1, "solid", WOOD, true, 0, 15.0);
-        }, each: NONE },
-        SpeedScene { name: "one-stone", minutes: 2.0, lay: |s, c| {
+        SpeedScene { name: "walker", metres: 50, minutes: 2.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); s.walk_to(c[0] + 150, c[1], false); }, each: NONE },
+        SpeedScene { name: "campfire", metres: 50, minutes: 2.0, lay: wood_pile, each: light_pile },
+        // The campfire's kindling and wood, never lit: what placing them alone costs.
+        SpeedScene { name: "unlit-wood", metres: 50, minutes: 2.0, lay: wood_pile, each: NONE },
+        // The same two in the smallest valley, where they stay still (1 Jan), and the campfire in the page's 100 m one.
+        SpeedScene { name: "campfire-16m", metres: 16, minutes: 2.0, lay: wood_pile, each: light_pile },
+        SpeedScene { name: "unlit-wood-16m", metres: 16, minutes: 2.0, lay: wood_pile, each: NONE },
+        SpeedScene { name: "campfire-100m", metres: 100, minutes: 2.0, lay: wood_pile, each: light_pile },
+        SpeedScene { name: "one-stone", metres: 50, minutes: 2.0, lay: |s, c| {
             // One 10 cm block of stone at air temperature, put on the ground as a player would.
             let g = on_ground(s, c[0], c[1]);
             let _ = s.put_box(g[0], g[1], g[2], g[0], g[1], g[2], "solid", STONE, true, 0, 15.0);
         }, each: NONE },
-        SpeedScene { name: "hot-ground", minutes: 1.0, lay: |s, c| {
+        SpeedScene { name: "hot-ground", metres: 50, minutes: 1.0, lay: |s, c| {
             // Row 155's repro: what a burnt-out campfire leaves, a 40 cm patch
             // of stone 10 cm deep at 150 °C, with no fire.
             let g = on_ground(s, c[0], c[1]);
             let _ = s.put_box(g[0], g[1], g[2] - 1, g[0] + 3, g[1] + 3, g[2] - 1, "solid", STONE, true, 0, 150.0);
         }, each: NONE },
-        SpeedScene { name: "far-hut-sitter", minutes: 2.0, lay: |s, c| {
+        SpeedScene { name: "far-hut-sitter", metres: 50, minutes: 2.0, lay: |s, c| {
             // A stone hut 1.2 m square on four posts, roofed, 25 m off, someone sitting in it.
             let (x, y) = (c[0] + 250, c[1] - 100);
             let g = on_ground(s, x, y);
@@ -138,7 +144,7 @@ pub struct Limit { pub level: usize, pub held: usize, pub awake: usize }
 /// Runs one scene in a fresh valley (50 m, seed 1) until its minutes are up,
 /// a work limit is passed, or `wall_s` seconds go by.
 pub fn run_scene(sc: &SpeedScene, limit: Limit, sum_ms: f64, wall_s: f64) -> Measured {
-    let mut s = crate::start(Scene::Valley { metres: 50, seed: 1 }).expect("the valley");
+    let mut s = crate::start(Scene::Valley { metres: sc.metres, seed: 1 }).expect("the valley");
     // Settle the fresh valley first, as the engine's probe does.
     s.step(40);
     let w = &s.sim().world;

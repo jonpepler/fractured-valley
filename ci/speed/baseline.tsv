@@ -1,5 +1,7 @@
 # The nightly speed check's time, last week's: a scene's median tick over the fixed sum (fv-soak `speed`).
 # A warning at 1.3 times this, a failure at 2; only for ticks of 0.1 ms or more.
-# First set 1 Jan from a local run before row 151's fix (one stone only: the rest are under 0.1 ms or stop early).
+# First set 1 Jan from local runs (one stone before row 151's fix; the 16 m pair after it). The rest are under 0.1 ms or stop early.
 # scene	ratio
 one-stone	0.0012
+campfire-16m	2.3262
+unlit-wood-16m	0.2665
