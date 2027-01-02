@@ -205,4 +205,15 @@ fn a_mind_that_makes_no_sense_is_refused() {
     refused(m, "thinking's settings", &|x| x.params.min_act = 0);
     refused(m, "thinking's settings", &|x| x.params.hops = 1 << 40);
     refused(m, "a mood past its range", &|x| x.mods.stress = 1_001);
+    // (`Config::no_gain`, a mind's doubt of things it went for.)
+    use fv_mind_lab::mind::{NoGain, NOGAIN_KEEP, NOGAIN_MAX};
+    let mut g = m.clone();
+    g.cfg.no_gain = true;
+    g.no_gain = vec![NoGain { id: 7, best: 3, need: 600, since: now, last: now, doubt: NOGAIN_MAX }];
+    assert_eq!(read(&mut g.clone(), written(&mut g.clone()), now), Ok(()));
+    refused(&g, "a memory from after the save", &|x| x.no_gain[0].since = now + 1);
+    refused(&g, "a memory from after the save", &|x| x.no_gain[0].last = now + 1);
+    refused(&g, "a thing gone for past its range", &|x| x.no_gain[0].doubt = NOGAIN_MAX + 1);
+    refused(&g, "a thing gone for past its range", &|x| x.no_gain[0].best = -1);
+    refused(&g, "more things gone for than a mind keeps", &|x| x.no_gain = vec![x.no_gain[0]; NOGAIN_KEEP + 1]);
 }

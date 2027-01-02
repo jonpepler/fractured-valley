@@ -145,6 +145,12 @@ pub(crate) fn mind(m: &Mind<Runtime>, now: u32) -> Sound {
     cold(m, &h)?;
     state(m, &h)?;
     report(&m.last, &h)?;
+    // (`Config::no_gain`: the things gone for, as `mind::NoGain` says.)
+    must(m.no_gain.len() <= crate::mind::NOGAIN_KEEP, "more things gone for than a mind keeps")?;
+    for g in &m.no_gain {
+        h.past(g.since)?; h.past(g.last)?;
+        must((0..=crate::mind::NOGAIN_MAX).contains(&g.doubt) && (0..=AMOUNT).contains(&g.need) && (0..=AMOUNT).contains(&g.best), "a thing gone for past its range")?;
+    }
     for s in &m.buffered {
         h.past(s.tick)?;
         let b = &s.body;

@@ -671,6 +671,18 @@ pub struct Config {
     /// reach), "nothing pulls" (store `research/mind-lab/rest-where-i-stand-design.md`). Off by
     /// default; not saved; hashed `0x017a` when on.
     pub rest_spot: bool,
+    /// Lead notes dtk7, d5wt (`nogain`): something I go for that brings me nothing loses its pull,
+    /// by degrees, and it comes back. For each thing I eat, drink or walk to, the mind keeps how
+    /// far it was at the last look and my need when it last brought something (`Mind::no_gain`).
+    /// Going for it, the doubt stays 0 while I get nearer or the need falls; after
+    /// `NOGAIN_PATIENCE` going for it with neither (judged over that whole span, so a way round a
+    /// lake or a bend that gets no nearer for a while keeps its pull once it closes again), the doubt rises by `NOGAIN_STEP` a tick to `NOGAIN_MAX`. A
+    /// doubted thing pulls with its need, or its score, less that much (per mille). Not going for
+    /// it, the doubt falls by `NOGAIN_BACK` a tick. A desperate walk (`Mind::walk_for`) to a
+    /// remembered source not in sight is weighed by its target cell (`no_gain_cell`), and that
+    /// source's desperate floor is lowered by its doubt. Off by default (the animals' minds among
+    /// them); hashed `0x017b`, and saved with the mind, when on.
+    pub no_gain: bool,
     /// For a layer that hides no thin food from the mind (WO34): what food must pay
     /// (`forage_bar`) is raised by the stress felt, so a frightened animal is pickier by its own
     /// weighing. Off by default; not saved; hashed under `0x0181` when on.
@@ -765,7 +777,7 @@ impl std::hash::Hash for Config {
         if self.felt_things != [u32::MAX; 7] { 0x0162u16.hash(h); self.felt_things.hash(h); }
         if self.goal_context { 0x0175u16.hash(h); }
         if self.rest_at_place { 0x0176u16.hash(h); }
-        if self.clock_sleep { 0x0178u16.hash(h); } if self.rest_spot { 0x017au16.hash(h); }
+        if self.clock_sleep { 0x0178u16.hash(h); } if self.rest_spot { 0x017au16.hash(h); } if self.no_gain { 0x017bu16.hash(h); }
         crate::ground::hash_config(self, h);
         crate::memo::hash_config(self, h);
         crate::fright::hash_config(self, h);
@@ -774,7 +786,7 @@ impl std::hash::Hash for Config {
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, keep_seen: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, fright: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false, rest_spot: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, keep_seen: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, fright: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false, rest_spot: false, no_gain: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -792,6 +804,32 @@ pub const THINK_V2_DEFAULT: bool = true;
 /// 12.37: a need at or above this is desperate (`Config::desperate`); the floor of a source's
 /// score rises from 0 here to `DESPERATE_PULL` at a full need (above any place's ordinary score).
 pub const DESPERATE_AT: i32 = 600;
+/// `Config::no_gain`: how long (mind ticks, 4 felt minutes each: an hour) a thing can be gone for
+/// with no step nearer and no easing of its need before it is doubted. [F] A way round a lake or a
+/// river's bend, or a climb, takes a while to get nearer: long enough for those.
+pub const NOGAIN_PATIENCE: u32 = 15;
+/// `Config::no_gain`: how much the doubt grows each tick past that (per mille), its most, and how
+/// much it falls each tick the thing isn't gone for: full in another hour, gone in about six. [F]
+pub const NOGAIN_STEP: i32 = 60;
+pub const NOGAIN_MAX: i32 = 900;
+pub const NOGAIN_BACK: i32 = 10;
+/// `Config::no_gain`: the most things kept (the least doubted, longest untouched go first).
+pub const NOGAIN_KEEP: usize = 8;
+/// `Config::no_gain`: how far a need must fall (per mille) to count as eased.
+pub const NOGAIN_EASE: i32 = 30;
+/// `Config::no_gain`: the id a desperate walk's target cell is weighed under, apart from every
+/// entity's (the top bit set).
+pub fn no_gain_cell(x: i32, y: i32) -> u32 { 1 << 31 | (x as u32 & 0x7fff) << 16 | (y as u32 & 0xffff) }
+/// `Config::no_gain`: a thing gone for. `id` the entity; `best` how far it was at the last look
+/// (cells, the larger axis); `need` my need for it when it last brought something (nearer than at
+/// the look before, or the need eased), and `since` that tick; `last` the last tick it was
+/// weighed; `doubt` per mille.
+/// Bounds a file must keep (for `long::sound`): at most `NOGAIN_KEEP` of them; `doubt` in
+/// `0..=NOGAIN_MAX`; `since` and `last` no later than the mind's own tick; `need` 0 or more, as
+/// `Body::hunger` is (it can pass 1000, past the old cap: hold it to your `AMOUNT`); `best` a distance in cells, 0 or more. `id` is
+/// an entity id, or a cell's (`no_gain_cell`), not a node.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
+pub struct NoGain { pub id: u32, pub best: i32, pub need: i32, pub since: u32, pub last: u32, pub doubt: i32 }
 pub const DESPERATE_PULL: i64 = 4000;
 /// `Config::desperate_rest`: the desperate floor starts to yield to tiredness at this fatigue, and
 /// is gone at `REST_YIELD_FULL` (an evening's drowsiness reaches 850 three hours after dusk, and
@@ -1408,6 +1446,9 @@ pub struct Mind<S: Store = Runtime> {
     /// the look that made it covered (per mille; 1000 a thing seen holding nothing). Kept in step
     /// with `found_empty` always; hashed (under `0xef`) and saved only with the part on.
     pub empty_w: Vec<u16>,
+    /// `Config::no_gain`: the things gone for lately, with what came of it (`NoGain`). Empty
+    /// without the part; hashed and saved with it.
+    pub no_gain: Vec<NoGain>,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -1615,6 +1656,7 @@ impl<S: Store> Hash for Mind<S> {
         if !self.found_empty.is_empty() { 0xe0_u8.hash(h); self.found_empty.hash(h); }
         if self.cfg.empty_fade.is_some() { 0xdb_u8.hash(h); self.empty_at.hash(h); self.fade_h.hash(h); if !self.fade_kind.is_empty() { self.fade_kind.hash(h); } if !before { self.fade_now.hash(h); } }
         if self.cfg.sight_empty { 0xef_u8.hash(h); self.empty_w.hash(h); }
+        if self.cfg.no_gain && !self.no_gain.is_empty() { 0x017bu16.hash(h); self.no_gain.hash(h); }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
@@ -1665,7 +1707,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, ground: Default::default(), legs: Default::default(), fear: Default::default(), ground_pick: None, memo: Default::default(), memo_priors: Default::default(), walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], tonight: None, walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, in_look: vec![], empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], tonight: None, walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, in_look: vec![], empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![], no_gain: vec![],
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1694,7 +1736,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, ground: self.ground.clone(), legs: self.legs.clone(), fear: self.fear.clone(), ground_pick: self.ground_pick, memo: self.memo.clone(), memo_priors: self.memo_priors.clone(), walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), tonight: self.tonight.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, in_look: vec![], empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), tonight: self.tonight.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, in_look: vec![], empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone(), no_gain: self.no_gain.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -3158,6 +3200,8 @@ impl<S: Store> Mind<S> {
         if self.cfg.new_ground.is_some() && !matches!(action, Action::Flee { .. }) { self.ground.trip = if why.starts_with("trip:") { self.ground_pick } else { None }; }
         self.walk_for = walk_for;
         self.walk_thing = walk_thing;
+        // (`Config::no_gain`: what came of what I go for.)
+        if self.cfg.no_gain { self.weigh_no_gain(s, &percepts, &action); }
         // (`Config::forage`: the food it found worth its expectation, for the layer; what it
         // expected, what the food was worth and how they compared, in the log.)
         if self.cfg.forage.is_some() { self.forage_pick = forage_out.0; if !forage_out.1.is_empty() { why = format!("{why}; {}", forage_out.1); } }
@@ -3596,6 +3640,53 @@ impl<S: Store> Mind<S> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `Config::no_gain`: the doubt on entity `id` (per mille; 0 without the part).
+    pub fn doubt_of(&self, id: u32) -> i32 {
+        if !self.cfg.no_gain { return 0; }
+        self.no_gain.iter().find(|g| g.id == id).map_or(0, |g| g.doubt)
+    }
+    /// `Config::no_gain`: `x` (a need or a score) less the doubt on `id`.
+    fn less_doubt(&self, x: i32, id: u32) -> i32 { let d = self.doubt_of(id); if d == 0 { x } else { (x as i64 * (1000 - d) as i64 / 1000) as i32 } }
+    /// `Config::no_gain`: after a choice, what came of going for the thing chosen (eaten, drunk or
+    /// walked to: an entity in view), and the doubt on every other falling back.
+    pub fn weigh_no_gain(&mut self, s: &Sense, percepts: &[Percept], action: &Action) {
+        if !self.cfg.no_gain { return; }
+        let now = s.tick;
+        let fx = s.body;
+        let aim = match *action {
+            Action::Eat { entity } => percepts.iter().find(|p| p.entity == entity),
+            Action::WalkTo { x, y } => percepts.iter().find(|p| (p.x, p.y) == (x, y) && self.kinds[p.kind as usize].edible),
+            _ => None,
+        };
+        let aim = aim.map(|p| (p.entity, (p.x - fx.x).abs().max((p.y - fx.y).abs()), self.need_for(&fx, p.kind)));
+        // (A desperate walk to where the mind expects its need's object, a place remembered and
+        // not in sight, by the cell it walks to.)
+        let aim = aim.or_else(|| match (*action, self.walk_for) {
+            (Action::WalkTo { x, y }, Some(want)) => Some((no_gain_cell(x, y), (x - fx.x).abs().max((y - fx.y).abs()), if want == self.roles.food2 { fx.hunger2 } else { fx.hunger })),
+            _ => None,
+        });
+        for g in self.no_gain.iter_mut() {
+            let dt = now.saturating_sub(g.last) as i32;
+            match aim {
+                Some((id, d, need)) if id == g.id => {
+                    // (Nearer than at the last look, or the need eased: it is bringing something, and
+                    // the doubt eases as it would away from it.)
+                    if d < g.best || need + NOGAIN_EASE < g.need { g.need = need; g.since = now; g.doubt = (g.doubt - NOGAIN_BACK * dt).max(0); }
+                    else if now.saturating_sub(g.since) > NOGAIN_PATIENCE { g.doubt = (g.doubt + NOGAIN_STEP * dt.max(1)).min(NOGAIN_MAX); }
+                    g.best = d;
+                    g.last = now;
+                }
+                _ => { g.doubt = (g.doubt - NOGAIN_BACK * dt).max(0); g.last = now; }
+            }
+        }
+        if let Some((id, d, need)) = aim { if !self.no_gain.iter().any(|g| g.id == id) { self.no_gain.push(NoGain { id, best: d, need, since: now, last: now, doubt: 0 }); } }
+        if self.no_gain.len() > NOGAIN_KEEP {
+            let aim_id = aim.map(|a| a.0);
+            self.no_gain.sort_by_key(|g| (g.id == aim_id.unwrap_or(u32::MAX), g.doubt, std::cmp::Reverse(g.since), g.id));
+            self.no_gain.remove(0);
+        }
+        self.no_gain.retain(|g| g.doubt > 0 || aim.is_some_and(|a| a.0 == g.id) || now.saturating_sub(g.since) <= NOGAIN_PATIENCE);
+    }
     fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8, forage_out: &mut (Option<u32>, String), walk_for: &mut Option<u32>, walk_thing: &mut Option<u32>) -> (Action, String, Vec<(u32, i32, i32)>) {
         let f = &self.store;
         let fx = s.body;
@@ -3665,6 +3756,8 @@ impl<S: Store> Mind<S> {
                     }
                 }
                 // (12.37: a desperate need eats what answers it whether or not it is on the mind.)
+                // (`Config::no_gain`: a thing that has brought nothing pulls with its need less its doubt.)
+                let need = self.less_doubt(need, p.entity);
                 let desperate = self.cfg.desperate && need >= DESPERATE_AT;
                 if need >= EAT_AT && self.kinds[p.kind as usize].edible && (p.x - fx.x).abs().max((p.y - fx.y).abs()) <= 1
                     && (ws.contains(&p.node) || wanted || desperate) && seen(p.entity) {
@@ -3720,7 +3813,9 @@ impl<S: Store> Mind<S> {
         }
         // 12.37 (`Config::desperate`): a desperate need makes every place the mind expects its
         // object at a candidate, with a floor under its score.
-        let floors_x = if self.cfg.desperate { self.desperate_floors_x(s, &|n| act(n), top) } else { vec![] };
+        let mut floors_x = if self.cfg.desperate { self.desperate_floors_x(s, &|n| act(n), top) } else { vec![] };
+        // (`Config::no_gain`: a source I went to for nothing pulls with its floor less its doubt.)
+        if self.cfg.no_gain { for x in floors_x.iter_mut() { let d = self.doubt_of(no_gain_cell(x.2.0, x.2.1)); if d > 0 { x.1 = (x.1 * (1000 - d) as i64 / 1000).max(1); } } }
         let floors: Vec<(u32, i64, (i32, i32), u32)> = floors_x.iter().map(|x| (x.0, x.1, x.2, x.3)).collect();
         // (`Config::harm_walk`: a need past its old cap with no way known to meet it: nothing can be
         // done, so sleep is not barred by it.)
@@ -3807,6 +3902,8 @@ impl<S: Store> Mind<S> {
                 let q = wv.map_or(1000, |(w, _)| if w >= fbar || fbar <= 0 { 1000 } else { (w.max(0) as i128 * 1000 / fbar as i128) as i64 });
                 if let Some((w, _)) = wv { if q >= 1000 && fpick.is_none_or(|(pw, pe)| (w, std::cmp::Reverse(p.entity)) > (pw, std::cmp::Reverse(pe))) { fpick = Some((w, p.entity)); } }
                 let t = (a * felt / 1000 * farv / 1000 * q / 1000).min(i32::MAX as i64) as i32 + gain_xy(p.x, p.y, (p.x, p.y) == (fx.x, fx.y));
+                // (`Config::no_gain`: less its doubt.)
+                let t = self.less_doubt(t, p.entity);
                 // (Priced food: the worthiest, as it looks from here with food in reach's margin,
                 // is the one gone for; the rest by score, as before.)
                 match wv {

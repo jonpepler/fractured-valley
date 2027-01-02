@@ -450,6 +450,7 @@ impl Setup {
                 "debtsleep" => s.bridge.debt_sleep = true,
                 "nightmind" => s.bridge.night_mind = true,
                 "restspot" => s.bridge.rest_spot = true,
+                "nogain" => s.bridge.no_gain = true,
                 "relief2" => s.bridge.relief = true,
                 "foresee" => s.bridge.foresee = true,
                 "foresee2" => { s.bridge.foresee = true; s.bridge.foresee2 = true; }
@@ -2121,6 +2122,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.rest_here = (s.resthere || s.bridge.night_mind) && !wanderer;
     // (`nightmind`: the mind feels the body's sleep debt, and keeps where it walks to in mind.)
     if s.bridge.night_mind { p.m.cfg.sleep_debt = true; p.m.cfg.goal_context = true; p.m.cfg.rest_at_place = !wanderer; p.m.cfg.clock_sleep = true; p.m.cfg.rest_spot = s.bridge.rest_spot; }
+    // (`nogain`: what I go for that brings me nothing loses its pull.)
+    p.m.cfg.no_gain = s.bridge.no_gain;
     p.m.cfg.where_k = if wanderer { 0 } else { s.where_k };
     p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;
