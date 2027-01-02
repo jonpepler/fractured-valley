@@ -104,7 +104,7 @@ fn room(c: &Cell, want: i64, subs: &[fv_core::substance::Substance]) -> i64 {
         c.solid[VOLATILE].0 += v;
         c.solid[CHAR].0 += k;
         c.solid[MINERAL].0 += m;
-        c.water.0 + w <= (c.water_capacity(subs).0 as i128 * SOAK_TO as i128 / 1000) as i64
+        c.water.0 + c.ice.0 + w <= (c.water_capacity(subs).0 as i128 * SOAK_TO as i128 / 1000) as i64
     };
     // (More always takes more room.)
     let (mut lo, mut hi) = (0, want / DROP);

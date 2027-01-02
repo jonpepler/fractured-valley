@@ -138,19 +138,16 @@ mod tests {
                 assert!(x >= most - 16 && (most < 256 || x == 256), "{} mm of leg, {name}: {dead:?}", build.leg / 1000);
                 most = most.max(x);
             }
-            // (A tit in dry air: the known gap below.)
-            assert!(dead[0] == 1 && (most == 256 || build == Build::GREAT_TIT && *name == "dry"), "{} mm of leg, {name}: {dead:?}", build.leg / 1000);
+            assert!(dead[0] == 1 && most == 256, "{} mm of leg, {name}: {dead:?}", build.leg / 1000);
         } }
     }
 
-    /// A known gap, 25 December 2026: in steady dry air a dead tit turns to leather with
-    /// over half of it left. A body too small for a cell of fat has it mixed into its
-    /// flesh, where it counts as dry meat, so the bird starts at 1 350 g of water a kg
-    /// dry, not 2 300, and is too dry for maggots days early. The same bird of flesh
-    /// alone is gone by day 5 (as fv-rot's `maggots_clear_a_dead_tit_within_ten_days`).
-    /// A step back: with the greenbottle's maggots of before, 13 % of it was left.
+    /// A body too small for a cell of fat has it mixed into its
+    /// flesh. Counted as dry meat there, it made the bird start at 1 350 g of water a kg
+    /// dry, too dry for maggots days early, and turn to leather with over half of it left.
+    /// Told apart (`fv_core::hide::fat_in`), it is gone as soon as the same bird of flesh
+    /// alone (fv-rot's `maggots_clear_a_dead_tit_within_ten_days`).
     #[test]
-    #[should_panic(expected = "a dead tit is gone in twelve days")] // fv-soak/known-gaps/
     fn a_dead_tit_with_its_fat_is_gone_in_twelve_dry_days() {
         let dead = fading(Build::GREAT_TIT, &day(12, 20, 350, 0));
         assert_eq!(dead.last(), Some(&256), "a dead tit is gone in twelve days");

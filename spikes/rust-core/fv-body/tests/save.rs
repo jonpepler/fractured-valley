@@ -113,6 +113,8 @@ fn check(sim: &Sim, bodies: &Bodies, tick: u64, who: &str) {
     for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "{who}: body {} books at tick {tick}", b.id) }
 }
 
+const LANDING: land::Landing = land::Landing { tick: 1, until: 2, cell: [3, 4, 5], wall: true, force: 6, foot: 5, speed: 4, way: 3, ground: 2 };
+
 fn same(a: &Bodies, b: &Bodies) -> bool { a.list == b.list && a.loads == b.loads && a.pending == b.pending }
 
 /// The modes seen so far, by name.
@@ -364,8 +366,9 @@ fn bad_input_is_refused() {
     bs.pending = vec![(2, Outcome::Interrupted), (2, Outcome::Ate { mass: 4, energy: 5 }), (4, Outcome::Posed(fv_body::wild::Posture::Crouch)), (5, Outcome::Pounced { hit: false, miss: 7 })];
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
+    bs.list[1].landed = Some(LANDING);
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBU");
+    assert_eq!(&bytes[..4], b"FVBX");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -567,6 +570,9 @@ fn every_older_layout_reads_back() {
     (b.gait.went, b.gait.duty_was) = ([14; 4], 15);
     b.dung = [16, 17];
     b.waste = [18, 19];
+    b.landed = Some(LANDING);
+    b.bone = -777;
+    bs.airs = true;
     for v in OLDEST..=MAGIC[3] {
         let old = encode_as(&bs, v);
         assert_eq!(old[3], v);
@@ -574,6 +580,7 @@ fn every_older_layout_reads_back() {
         // (Written the same again: nothing it held was lost.)
         assert_eq!(encode_as(&back, v), old, "version {}", v as char);
         for b in &back.list { sound(b).unwrap() }
+        assert_eq!(back.airs, v >= b'X');
         // What it hadn't got is a healthy body's, one not told or turning to do anything.
         let new = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
         for (b, was) in back.list.iter().zip(&bs.list) {
@@ -589,6 +596,8 @@ fn every_older_layout_reads_back() {
             assert_eq!(b.toward, if had(b'S') { was.toward } else { None });
             assert_eq!((b.dung, b.waste), if had(b'U') { (was.dung, was.waste) } else { ([0; 2], [0; 2]) });
             assert_eq!((b.seen, b.stumbles), if had(b'T') { (was.seen, was.stumbles) } else { (new.seen, 0) });
+            assert_eq!(b.landed, if had(b'W') { was.landed } else if had(b'V') { was.landed.map(|l| land::Landing { wall: false, ..l }) } else { None });
+            assert_eq!(b.bone, if had(b'W') { was.bone } else { bone::draw(0, was.id) });
         }
         for n in [0, 5, old.len() / 2, old.len() - 1] { assert!(decode(&old[..n]).is_err(), "version {} cut at {n}", v as char) }
         let mut more = old.clone();
@@ -624,6 +633,12 @@ fn a_body_that_could_not_be_is_refused() {
         ("a place in a stride", { let mut b = deer(); b.gait.cycle = i64::MIN; b }),
         ("a person's leg", Body { build: Build { leg: 200_000, ..Build::MAN }, ..man() }),
         ("harm", Body { harm: u32::MAX, ..man() }),
+        ("a bone's strength", Body { bone: i32::MIN, ..man() }),
+        ("a landing", Body { landed: Some(land::Landing { force: -1, ..LANDING }), ..man() }),
+        ("a landing's time", Body { landed: Some(land::Landing { tick: u64::MAX, ..LANDING }), ..man() }),
+        ("how long a landing lasts", Body { landed: Some(land::Landing { until: 1 << 61, ..LANDING }), ..man() }),
+        ("how long a landing lasts", Body { landed: Some(land::Landing { until: 0, ..LANDING }), ..man() }),
+        ("where it landed", Body { landed: Some(land::Landing { cell: [0, i64::MIN, 0], ..LANDING }), ..man() }),
         ("an id", Body { id: u64::MAX, ..man() }),
         ("holds on to itself", Body { mode: Mode::Joint(Joint { partner: 1, anchor: [0; 3], from: [0; 3], goal: None, rise: 0, speed: 0, ..joint() }), ..man() }),
         ("a joint's speed", Body { mode: down([DM + 20_000_000, DM, DM], [DM; 3], 0), ..man() }),
@@ -688,6 +703,7 @@ fn the_digest_sees_every_field() {
     with(&|b| b.next_id += 1);
     with(&|b| b.dries = true);
     with(&|b| b.eyes = true);
+    with(&|b| b.airs = true);
     with(&|b| b.list[0].light = 0);
     with(&|b| b.list[0].seen.ticks = 1);
     with(&|b| b.list[0].stumbles = 1);
@@ -730,6 +746,10 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].next = Some(Act::Graze { cell: [1, 2, 3], dry: 4 }));
     with(&|b| b.list[0].absorbed_q = 1);
     with(&|b| b.list[0].asleep = true);
+    with(&|b| b.list[0].bone += 1);
+    with(&|b| b.list[0].landed = Some(LANDING));
+    with(&|b| b.list[0].landed = Some(land::Landing { wall: false, ..LANDING }));
+    with(&|b| b.list[0].landed = Some(land::Landing { force: 7, ..LANDING }));
     with(&|b| b.list[0].build.fat += 1);
     with(&|b| b.list[0].mode = Mode::Joint(joint()));
     with(&|b| b.list[0].mode = Mode::Climb(climbing()));

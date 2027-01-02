@@ -155,14 +155,14 @@ fn moonlit(moon: i64, grass: bool) -> i64 {
     (0..400).map(|_| { run(&mut sim, &mut bodies, 1); sight::around(&sim, &bodies.list[0]) }).sum::<i64>() / 400
 }
 
-/// A full moon's meadow is as light as bare soil, about 0.14 lux (WO28's measure), at
-/// the grass. Expected to fail until the engine gives grass its share of faint light
-/// (known gap, 25 Dec 2026, owner engine): then take `should_panic` off, and
-/// [`Bodies::eyes`] can go on.
+/// A full moon's meadow is as light as bare soil, about 0.14 lux (WO28's measure), on
+/// the ground he stands on under the grass. (Until 31 Dec 2026 he stood on the tips and
+/// this was expected to fail: the engine still gives the grass itself no share of faint
+/// light, a known gap, 25 Dec 2026, owner engine.)
 #[test]
-#[should_panic(expected = "a moonlit meadow")]
 fn a_moonlit_meadow_is_not_dark() {
     let l = moonlit(Sky::moon().moon_uw_m2, true);
+    eprintln!("a moonlit meadow: {l} µlux");
     assert!((90_000..=200_000).contains(&l), "a moonlit meadow at {l} µlux");
 }
 

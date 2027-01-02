@@ -100,8 +100,8 @@
 //! **Landing**: the flight comes down on a top face (moving down into a
 //! solid cell through its top: a perch, any standable top, a branch of
 //! wood or leaves; the box's floor too). The body stops on the face: its
-//! kinetic energy to heat (`IMPACT_GROUND_PERMILLE` of it into the cell at
-//! once, as a fall's), harm by `fall::harm` on the speed (none at these
+//! kinetic energy to heat (what the perch gave by into the cell at
+//! once, as a fall's: `land`), harm by `fall::harm` on the speed (none at these
 //! speeds). Its feet are planted on the cell, its weight loads it, and the
 //! act ends `Landed { miss }` (µm from the goal, 3D). It stands folding
 //! its wings for [`LAND_TICKS`], then stands.
@@ -187,15 +187,15 @@ pub fn stand_feet(b: &mut Body, w: &World) {
     let side = [-b.facing[1], b.facing[0]];
     for (k, s) in [(0usize, 1i64), (1, -1)] {
         let at = [b.pos[0] + side[0] * s * HALF_WIDTH / 1000, b.pos[1] + side[1] * s * HALF_WIDTH / 1000];
-        b.feet[k] = plant_at(w, at, b.pos[2]);
+        b.feet[k] = plant_at(b, w, at, b.pos[2]);
     }
 }
 
 /// A foot at (x, y) on the top face at height `z` µm, if the cell under it
-/// is solid.
-fn plant_at(w: &World, at: [i64; 2], z: i64) -> Option<Plant> {
+/// holds it.
+fn plant_at(b: &Body, w: &World, at: [i64; 2], z: i64) -> Option<Plant> {
     let cell = cell_of([at[0], at[1], z - 1]);
-    ground::solid(w, cell).then(|| Plant { cell, at: [at[0], at[1], ground::top_um(cell[2])] })
+    ground::holds(b, w, cell).then(|| Plant { cell, at: [at[0], at[1], ground::top_um(cell[2])] })
 }
 
 /// How long a hop a bird makes at the speed it goes, µm: its slow hop
@@ -236,7 +236,7 @@ pub fn hops(b: &mut Body, w: &World, wing: &Wing, d: i64, z: i64) {
             let at = [b.pos[0] + (b.facing[0] * ahead + side[0] * s * HALF_WIDTH) / 1000,
                       b.pos[1] + (b.facing[1] * ahead + side[1] * s * HALF_WIDTH) / 1000];
             let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-            b.feet[k] = ground::support(w, c[0], c[1], z, b.build.up_rows(), b.build.down_rows())
+            b.feet[k] = ground::support_of(b, w, c[0], c[1], z, b.build.up_rows(), b.build.down_rows())
                 .map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
         }
     }
@@ -379,7 +379,7 @@ fn air(b: &mut Body, w: &World, wing: &Wing, mut f: Flying) -> Option<Outcome> {
     f.bound = bound;
     f.t = f.t.saturating_add(1);
     let to = [here[0] + mv[0], here[1] + mv[1], here[2] + mv[2]];
-    match first_solid(w, here, to) {
+    match first_of(w, here, to, |c| b.twigs.iter().any(|t| t.0 == c && t.1)) {
         None => {
             b.pos = to;
             if bound {
@@ -415,6 +415,7 @@ fn air(b: &mut Body, w: &World, wing: &Wing, mut f: Flying) -> Option<Outcome> {
             if hit.axis == 2 && mv[2] < 0 {
                 // Down onto a top face: landed.
                 stand_feet(b, w);
+                crate::land::strike(b, w, hit.cell, -mv[2]);
                 let miss = walk::sqrt_floor((0..3).map(|k| { let x = (b.pos[k] - f.goal[k]) as i128; x * x }).sum()) as i64;
                 b.mode = Mode::Fly(Flying { stage: Stage::Land, t: 0, bound: false, ..f });
                 Some(Outcome::Landed { miss })
@@ -439,7 +440,10 @@ pub struct Hit { pub cell: [i64; 3], pub axis: usize, pub at: [i64; 3] }
 /// (`ground::solid`: under the box is solid) or beside the box. `at` is
 /// where the move meets it, pulled back inside the cell before (on a top
 /// face, exactly on it).
-pub fn first_solid(w: &World, a: [i64; 3], b: [i64; 3]) -> Option<Hit> {
+pub fn first_solid(w: &World, a: [i64; 3], b: [i64; 3]) -> Option<Hit> { first_of(w, a, b, |_| false) }
+
+/// [`first_solid`], or the first cell come down on from above that is a `perch`.
+fn first_of(w: &World, a: [i64; 3], b: [i64; 3], perch: impl Fn([i64; 3]) -> bool) -> Option<Hit> {
     let blocked = |c: [i64; 3]| !ground::inside_xy(w, c[0], c[1]) || ground::solid(w, c);
     let mut c = cell_of(a);
     let end = cell_of(b);
@@ -463,7 +467,7 @@ pub fn first_solid(w: &World, a: [i64; 3], b: [i64; 3]) -> Option<Hit> {
         let (tn, td) = (num(k), d[k].unsigned_abs() as i128);
         let prev = c;
         c[k] += s[k];
-        if blocked(c) {
+        if blocked(c) || k == 2 && s[2] < 0 && perch(c) {
             let mut at = [0i64; 3];
             for j in 0..3 {
                 at[j] = if j == k {

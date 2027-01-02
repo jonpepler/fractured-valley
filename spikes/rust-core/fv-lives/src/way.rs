@@ -69,7 +69,7 @@ pub fn far(a: [i64; 2], b: [i64; 2]) -> i64 {
 
 /// Whether the body could go straight from `a` (on support row `z`) to `b`, and where that ends.
 fn straight(b: &Body, w: &World, a: [i64; 2], to: [i64; 2], z: i64) -> Option<i64> {
-    let Trace { z, stop, .. } = ground::trace(w, a, to, z, b.build.step_up / CELL, b.build.step_down / CELL, b.build.rows());
+    let Trace { z, stop, .. } = ground::trace(b, w, a, to, z, b.build.step_up / CELL, b.build.step_down / CELL, b.build.rows());
     if stop.is_some() { return None }
     // (Not into water over its belly.)
     let c = [to[0].div_euclid(CELL), to[1].div_euclid(CELL)];

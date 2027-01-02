@@ -16,7 +16,7 @@
 //!   that flees), and so do two who hug, and one already bent, sitting or lying who takes something at its feet.
 //!   Gaps (24 Dec 2026, owner WO24): a
 //!   wall in the way still stops it at once from any speed, its motion heat in
-//!   its legs, where it should brake or be hurt; a pounce straight ahead
+//!   its legs, where it should brake (a person may break ribs on it: `bone`); a pounce straight ahead
 //!   (`wild::pounce`) or a take-off (`fly::start`) starts from a stop however fast
 //!   it was running. And
 //!   one running swings wide of a way in beside it, so what sends it there
@@ -317,7 +317,10 @@ pub fn stand_feet(b: &mut Body, w: &World) {
     for (k, s) in [(0usize, 1i64), (1, -1)] {
         let at = [b.pos[0] + side[0] * s * 100, b.pos[1] + side[1] * s * 100, b.pos[2]];
         let cell = cell_of([at[0], at[1], at[2] - 1]);
-        b.feet[k] = ground::support(w, cell[0], cell[1], c[2] - 1, cells_floor(STAND_SEARCH), cells_floor(STAND_SEARCH))
+        // (Put down on the tips of the grass, its feet are on those till it lets itself down: `support_check`.)
+        let tips = |x: i64, y: i64| ground::solid(w, [x, y, c[2] - 1]) && ground::rooted(w, [x, y, c[2] - 1]);
+        b.feet[k] = ground::support_of(b, w, cell[0], cell[1], c[2] - 1, cells_floor(STAND_SEARCH), cells_floor(STAND_SEARCH))
+            .filter(|_| !tips(c[0], c[1])).or_else(|| (tips(c[0], c[1]) && tips(cell[0], cell[1])).then_some(c[2] - 1))
             .map(|z| Plant { cell: [cell[0], cell[1], z], at: [at[0], at[1], ground::top_um(z)] });
     }
 }
@@ -348,7 +351,7 @@ fn quad_plant(b: &Body, w: &World, q: &Quad, k: usize, ahead: i64, z: i64, up: i
     let at = [b.pos[0] + div(f[0] as i128 * along as i128 + side[0] as i128 * across as i128, 1000) as i64,
               b.pos[1] + div(f[1] as i128 * along as i128 + side[1] as i128 * across as i128, 1000) as i64];
     let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-    ground::support(w, c[0], c[1], z, up, down).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] })
+    ground::support_of(b, w, c[0], c[1], z, up, down).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] })
 }
 
 /// Stop: motion to heat (through the legs), feet planted, standing.
@@ -555,7 +558,13 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
     b.facing = facing;
     let next = [here[0] + v[0], here[1] + v[1]];
     let z0 = b.feet_cell()[2] - 1;
-    let t = ground::trace(w, here, next, z0, b.build.up_rows(), b.build.down_rows(), b.build.rows());
+    let t = ground::trace(b, w, here, next, z0, b.build.up_rows(), b.build.down_rows(), b.build.rows());
+    if t.stop == Some(ground::Stop::Wall) {
+        // How hard it runs into it (`bone`).
+        let cols = ground::columns(here, next);
+        let last = cols.iter().position(|c| *c == [t.to[0].div_euclid(CELL), t.to[1].div_euclid(CELL)]);
+        if let Some(c) = last.and_then(|k| cols.get(k + 1)) { crate::bone::into_wall(b, w, v, t.to, *c) }
+    }
     // Move as far as the way allows (with this tick's velocity, booked).
     let was = stride_of(b, pace(b, speed));
     b.set_velocity_muscle([v[0], v[1], 0]);
@@ -631,7 +640,7 @@ pub fn biped_steps(b: &mut Body, w: &World, to: [i64; 2], z: i64, d: i64, half: 
         let on = half * reach(b, 0, 0)[0] / 1000;
         let at = [to[0] + dir[0] * on / 2000 + side[0] * s * 100, to[1] + dir[1] * on / 2000 + side[1] * s * 100];
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-        b.feet[b.swing] = ground::support(w, c[0], c[1], z, cells_floor(STEP_SEARCH), cells_floor(STEP_SEARCH)).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
+        b.feet[b.swing] = ground::support_of(b, w, c[0], c[1], z, cells_floor(STEP_SEARCH), cells_floor(STEP_SEARCH)).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
         b.swing ^= 1;
     }
 }

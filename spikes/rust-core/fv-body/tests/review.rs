@@ -408,7 +408,12 @@ fn loads_go_only_on_solid_cells_and_the_stance_foot() {
         let walker: Vec<_> = bodies.loads.iter().filter(|l| l.0[2] == cells(4) - 1).collect();
         // Walking: only feet in stance bear it (one, or two in double
         // support; lib.rs `loads`).
-        if bodies.list[1].mode != Mode::Stand { assert!((1..=2).contains(&walker.len()), "stance feet: {walker:?}") }
+        // Each of them on the cells its sole covers.
+        if bodies.list[1].mode != Mode::Stand {
+            let b = &bodies.list[1];
+            let on: Vec<Vec<[i64; 3]>> = b.plants().map(|p| fv_body::sole_cells(b, &sim.world, p).into_iter().map(|c| c.0).collect::<Vec<_>>()).filter(|s| s.iter().all(|c| walker.iter().any(|l| l.0 == *c))).collect();
+            assert!((1..=2).contains(&on.len()) && walker.iter().all(|l| on.iter().any(|s| s.contains(&l.0))), "stance feet: {walker:?} on {on:?}")
+        }
     }
     assert_eq!(bodies.list[0].feet.iter().flatten().count(), 1, "one foot over the drop");
     let total: i64 = bodies.loads.iter().map(|l| l.1).sum();

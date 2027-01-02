@@ -398,7 +398,7 @@ fn ground_z(w: Option<&World>, b: &Body, at: V) -> f32 {
     let fallback = b.pos[2] as f32 / UNIT as f32;
     let Some(w) = w else { return fallback };
     let [x, y, _] = cell_at(at);
-    match crate::ground::support(w, x, y, b.feet_cell()[2] - 1, b.build.up_rows(), b.build.down_rows()) {
+    match crate::ground::support_of(b, w, x, y, b.feet_cell()[2] - 1, b.build.up_rows(), b.build.down_rows()) {
         Some(z) => crate::ground::top_um(z) as f32 / UNIT as f32,
         None => fallback,
     }
@@ -779,7 +779,7 @@ fn buried(w: &World, sh: V, el: V, hand: V) -> bool { depth(w, sh, el, hand) > 0
 /// How much of an arm is: its elbow and hand count for more than all the
 /// points along its bones.
 fn depth(w: &World, sh: V, el: V, hand: V) -> usize {
-    let solid = |p: V| crate::ground::solid(w, cell_at(p)) || crate::ground::solid(w, cell_at([p[0], p[1], p[2] - 0.05]));
+    let solid = |p: V| crate::ground::firm(w, cell_at(p)) || crate::ground::firm(w, cell_at([p[0], p[1], p[2] - 0.05]));
     100 * [el, hand].into_iter().filter(|&p| solid(p)).count() + (0..8).flat_map(|i| { let t = i as f32 / 8.0; [lerp(sh, el, t), lerp(el, hand, t)] }).filter(|&p| solid(p)).count()
 }
 
@@ -808,7 +808,7 @@ fn slack_along(sh: V, dir: V, reach: f32, most: f32, ground: f32, w: Option<&Wor
     /// ways out are tried, units.
     const OVER: f32 = 0.4;
     const STEP: f32 = 0.25;
-    let solid = |p: V| w.is_some_and(|w| crate::ground::solid(w, cell_at(p)));
+    let solid = |p: V| w.is_some_and(|w| crate::ground::firm(w, cell_at(p)));
     let mut d = most;
     loop {
         let at = [sh[0] + dir[0] * d, sh[1] + dir[1] * d, sh[2]];
@@ -817,7 +817,7 @@ fn slack_along(sh: V, dir: V, reach: f32, most: f32, ground: f32, w: Option<&Wor
             None => ground,
             Some(w) => {
                 let c = cell_at(at);
-                (0..=span((reach + OVER).ceil() as i64)).find(|&k| crate::ground::solid(w, [c[0], c[1], c[2] - k])).map_or(f32::MIN, |k| (c[2] - k + 1) as f32 / K + OVER)
+                (0..=span((reach + OVER).ceil() as i64)).find(|&k| crate::ground::firm(w, [c[0], c[1], c[2] - k])).map_or(f32::MIN, |k| (c[2] - k + 1) as f32 / K + OVER)
             }
         };
         let fall = (sh[2] - low).min(reach);
@@ -1220,7 +1220,7 @@ fn lie_frame(b: &Body, w: &World, fr: Frame) -> (Frame, [f32; 2]) {
     let row = b.feet_cell()[2];
     let open_at = |p: V| {
         let c = { let c = cell_at(p); [c[0], c[1], row] };
-        crate::ground::inside_xy(w, c[0], c[1]) && crate::ground::open(w, c)
+        crate::ground::inside_xy(w, c[0], c[1]) && !crate::ground::firm(w, c)
     };
     let fits = |f: &Frame, sh: [f32; 2]| [-2.0f32, 0.0, 2.0].iter().all(|&side| {
         (-18..=17).all(|i| open_at(comb(&[(g, 1.0), (f.f, sh[0] + i as f32 * 0.5), (f.l, sh[1] + side)])))
@@ -1254,10 +1254,10 @@ fn joint_radii(size: f32) -> [f32; COUNT] {
 /// of it with 6 cm over it, up to 4 units off.
 fn out_by_the_nearest(w: &World, p: V) -> V {
     let c = cell_at(p);
-    if !crate::ground::solid(w, c) { return p }
+    if !crate::ground::firm(w, c) { return p }
     let mut best: Option<(f32, V)> = None;
     for (ax, dir) in [(2, 1i64), (0, -1), (0, 1), (1, -1), (1, 1)] {
-        let Some(k) = (1..=span(4)).find(|&k| { let mut n = c; n[ax] += dir * k; crate::ground::open(w, n) }) else { continue };
+        let Some(k) = (1..=span(4)).find(|&k| { let mut n = c; n[ax] += dir * k; !crate::ground::firm(w, n) }) else { continue };
         let face = (c[ax] + if dir > 0 { k } else { 1 - k }) as f32 / K;
         let mut q = p;
         q[ax] = face + dir as f32 * if ax == 2 { 0.6 } else { 0.02 };
@@ -1273,7 +1273,9 @@ fn out_by_the_nearest(w: &World, p: V) -> V {
 /// joint still inside a solid cell is moved out of it along the shortest
 /// axis way to an open cell (up to 4 units).
 fn out_of_solids(p: &mut Pose, w: &World, size: f32) {
-    use crate::ground::{open, solid};
+    // (Grass is no obstacle.)
+    let solid = crate::ground::firm;
+    let open = |w: &World, c: [i64; 3]| !solid(w, c);
     let rad = joint_radii(size);
     for (j, v) in p.0.iter_mut().enumerate() {
         let c = cell_at(*v);
@@ -1380,8 +1382,8 @@ fn climb(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, c: &crate::cli
         for _ in 0..12 {
             let mut p = Pose::new();
             build(pelvis, &mut p);
-            let hit = trunk.iter().any(|&j| crate::ground::solid(w, cell_at(p.0[j])))
-                || (0..=4).any(|i| crate::ground::solid(w, cell_at(lerp(p.0[PELVIS], p.0[NECK], i as f32 / 4.0))));
+            let hit = trunk.iter().any(|&j| crate::ground::firm(w, cell_at(p.0[j])))
+                || (0..=4).any(|i| crate::ground::firm(w, cell_at(lerp(p.0[PELVIS], p.0[NECK], i as f32 / 4.0))));
             if !hit { break }
             pelvis = add(pelvis, mul(fr.f, -0.5 / K));
         }
@@ -1410,7 +1412,7 @@ fn climb(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, c: &crate::cli
         let clear = |pose: &Pose, a: usize, m: usize, e: usize| w.is_none_or(|w| [(a, m), (m, e)].iter().all(|&(x, y)| {
             let (p, q) = (pose.0[x], pose.0[y]);
             let n = (len(sub(q, p)) / 0.25).ceil().max(1.0) as usize;
-            (1..n).all(|i| !crate::ground::solid(w, cell_at(lerp(p, q, i as f32 / n as f32))))
+            (1..n).all(|i| !crate::ground::firm(w, cell_at(lerp(p, q, i as f32 / n as f32))))
         }));
         let (mut hand, mut foot) = (hand, foot);
         for _ in 0..8 {
@@ -1469,7 +1471,7 @@ fn mantle(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, c: &crate::cl
     let on_face = |j: usize| {
         let hold = c.limbs[2 + j].map_or(add(s0, mul(fr.l, side(j))), |h| units(h.at));
         let hip = hips[j];
-        let clear = |q: V| w.is_none_or(|w| !crate::ground::solid(w, cell_at(q)));
+        let clear = |q: V| w.is_none_or(|w| !crate::ground::firm(w, cell_at(q)));
         // The leg's line from the hip clear of the stone (a ledge between).
         let line = |q: V| { let n = (len(sub(q, hip)) / 0.25).ceil().max(1.0) as usize; (1..n).all(|i| clear(lerp(hip, q, i as f32 / n as f32))) };
         let on_hold = add(hold, mul(UP, SOLE));
@@ -1509,7 +1511,7 @@ fn mantle(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, c: &crate::cl
             let cut = w.is_some_and(|w| [(hp, kn), (kn, ft)].iter().any(|&(x, y)| {
                 let (p, q) = (pose.0[x], pose.0[y]);
                 let n = (len(sub(q, p)) / 0.25).ceil().max(1.0) as usize;
-                (0..=n).any(|i| crate::ground::solid(w, cell_at(lerp(p, q, i as f32 / n as f32))))
+                (0..=n).any(|i| crate::ground::firm(w, cell_at(lerp(p, q, i as f32 / n as f32))))
             }));
             if !cut { break }
             if i % 2 == 1 { f = add(f, if on_wall { mul(fr.f, -0.25 / K) } else { mul(UP, 0.25 / K) }) }
@@ -2163,7 +2165,7 @@ fn clear_resting(j: &mut [V], b: &Body, w: &World, r: &Rig, fr: Frame, t: f32, f
 
 /// [`clear_of_cells`]; with `rests`, soft plants are no obstacle (`ground::gives`).
 fn clear_of(j: &mut [V], plan: Plan, w: &World, rests: bool) {
-    let open = |w: &World, c: [i64; 3]| if rests { crate::ground::yields(w, c) } else { crate::ground::open(w, c) };
+    let open = |w: &World, c: [i64; 3]| if rests { crate::ground::yields(w, c) } else if plan == Plan::Bird { crate::ground::open(w, c) } else { !crate::ground::firm(w, c) };
     let solid = |w: &World, c: [i64; 3]| !open(w, c);
     let cell = cell_at;
     // The shortest way out of a solid cell to an open one (≤ 2 units on).

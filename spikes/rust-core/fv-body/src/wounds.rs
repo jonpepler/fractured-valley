@@ -7,7 +7,8 @@
 //! other death is.
 //!
 //! - **Who is hurt** is the caller's to say ([`crate::Bodies::wound`]). Only a hard
-//!   landing hurts by itself, a person, an animal or a bird ([`of_fall`]).
+//!   landing hurts by itself, a person, an animal or a bird: its flesh ([`of_fall`]) and its
+//!   bones (`bone`). Nothing is thrown for that: the same fall ends the same way.
 //! - **Each second** ([`crate::HEAT_EVERY`]): the blood lost goes on the body's
 //!   bill ([`Body::bleeds`]) and leaves in whole drops. What can't (rock all
 //!   round, `bleed`) stays on it for good, and is written down
@@ -67,7 +68,7 @@ pub const DRY: i64 = 20;
 fn grams(b: &Body) -> u32 { (b.build.mass / 1_000_000).clamp(1, u32::MAX as i64) as u32 }
 
 /// The wound a landing with `harm` ‰ leaves, by a throw of 1000: worst first on
-/// the legs, which meet the ground \[U\].
+/// the legs, which meet the ground \[U\]. (A landing always gives 0, the legs: it is on them, `bone`.)
 pub fn of_fall(harm: u32, coin: u32) -> Option<(Site, Depth)> {
     let depth = match harm { 0 => return None, 1..=99 => Depth::Bruise, 100..=399 => Depth::Cut, _ => Depth::Deep };
     let site = match coin % 1000 { 0..=549 => Site::Leg, 550..=749 => Site::Arm, 750..=864 => Site::Chest, 865..=914 => Site::Abdomen, _ => Site::Head };
@@ -77,6 +78,19 @@ pub fn of_fall(harm: u32, coin: u32) -> Option<(Site, Depth)> {
 impl Body {
     /// How much weaker its wounds make it, ‰ (`fv-wounds`).
     pub fn weakness(&self) -> u32 { self.wounds.weakness(grams(self), species(&self.build)) }
+}
+
+/// Whatever a body was eating, taking or drinking as it goes down is over, and told of: what is in its mouth it
+/// swallows, what its hand has it keeps.
+pub(crate) fn leave_off(b: &mut Body, out: &mut Vec<(u64, Outcome)>) {
+    let had = match &b.mode {
+        Mode::Eat(_) => crate::eat::stop(b),
+        Mode::Take(_) => crate::eat::stop_take(b),
+        Mode::Drink(_) => crate::drink::stop(b),
+        _ => return,
+    };
+    out.push((b.id, Outcome::Interrupted));
+    out.extend(had.map(|o| (b.id, o)));
 }
 
 impl Bodies {
@@ -94,12 +108,38 @@ impl Bodies {
 
     /// After every tick's acts: landings hurt, and once a second wounds bleed.
     pub(crate) fn bleeding(&mut self, sim: &mut Sim, out: &mut Vec<(u64, Outcome)>) {
-        for k in 0..out.len() {
-            let (id, Outcome::Fell { harm, .. }) = out[k] else { continue };
-            let coin = fv_core::rng::hash(sim.world.seed ^ 0x6661_6c6c, id, sim.world.tick, 0) % 1000;
-            if let Some((site, depth)) = of_fall(harm, coin as u32) { self.wound(id, Cause::Fall, site, depth, sim); }
+        let (tick, since) = (sim.world.tick, (sim.world.tick / HEAT_EVERY) as u32);
+        for b in self.list.iter_mut() {
+            let Some(l) = b.landed.filter(|l| l.tick == tick) else { continue };
+            // (Nothing is thrown for it: what differs between two who fall alike was drawn at birth, `bone`. It is the legs that
+            // meet the ground, of a fall.)
+            let harm = out.iter().find_map(|o| match o { (id, Outcome::Fell { harm, .. }) if *id == b.id => Some(*harm), _ => None });
+            let g = grams(b);
+            if let Some((site, depth)) = of_fall(harm.unwrap_or(0), 0) {
+                let coin = crate::bone::coin(b, 0);
+                b.wounds.add(Cause::Fall, site, depth, since, coin, g);
+            }
+            crate::bone::breaks(b, &l, since, g);
         }
-        if sim.world.tick % HEAT_EVERY != 0 { return }
+        // Nobody stands on a broken leg, or holds somebody.
+        let holding: Vec<u64> = self.list.iter().filter(|b| !b.wounds.bears_weight() && matches!(&b.mode, Mode::Joint(j) if j.role != crate::joint::Role::Carried)).map(|b| b.id).collect();
+        for id in holding {
+            self.let_go(id, &sim.world);
+            if let Some(b) = self.get_mut(id) { b.mode = Mode::Stand }
+        }
+        for b in self.list.iter_mut().filter(|b| !b.wounds.list.is_empty() && !b.wounds.bears_weight()) {
+            let up = match &b.mode {
+                Mode::Fall { .. } | Mode::Lie { .. } | Mode::Collapse(_) | Mode::Climb(_) | Mode::Joint(_) => false,
+                Mode::Posture(p) => !p.posture.lying(),
+                Mode::Rest(r) => !(r.settled() && r.posture == wild::Posture::Lie),
+                _ => !wild::flying(b),
+            };
+            if !up { continue }
+            (b.next, b.toward) = (None, None);
+            leave_off(b, out);
+            if !collapse::start(b, &sim.world, tick) { walk::stop(b, &sim.world); b.lift_feet(); b.mode = Mode::Lie { ticks: collapse::GETS_UP } }
+        }
+        if tick % HEAT_EVERY != 0 { return }
         let hurt: Vec<u64> = self.list.iter().filter(|b| b.faint == Faint::Down || !b.wounds.list.is_empty() || b.wounds.lost_ul > 0).map(|b| b.id).collect();
         for id in hurt {
             let b = self.get_mut(id).unwrap();
@@ -120,6 +160,8 @@ impl Bodies {
                 (_, true, _) => { self.collapse(id, sim); }
                 (Faint::No, _, true) => self.goes_down(id, sim, out),
                 (Faint::Down, _, false) => self.comes_to(id, sim),
+                // (Its leg bears it again, where it lay down for that: who gets up by themself does.)
+                (Faint::No, ..) if { let b = self.get_mut(id).unwrap(); b.rise == Rise::ByItself && matches!(b.mode, Mode::Collapse(_)) && b.can_rise() } => { self.act(id, crate::Act::Stand, sim); }
                 _ => {}
             }
         }
@@ -141,6 +183,7 @@ impl Bodies {
         (b.next, b.toward) = (None, None);
         // (One who has fallen lies already: `Mode::Lie` waits.)
         if matches!(b.mode, Mode::Lie { .. }) { out.push((id, Outcome::Down)); return }
+        leave_off(b, out);
         if collapse::start(b, w, w.tick) { return }
         if b.build.quad().is_some() {
             if !matches!(&b.mode, Mode::Posture(p) if p.posture.lying()) {
@@ -159,6 +202,8 @@ impl Bodies {
         // (Not before it has finished falling.)
         if matches!(b.mode, Mode::Collapse(_)) && !collapse::down(b) { return }
         b.faint = Faint::No;
+        // (An animal with a broken leg besides waits for that as one who fell does.)
+        if !b.wounds.bears_weight() && b.build.plan != Plan::Biped && matches!(b.mode, Mode::Posture(_)) { b.mode = Mode::Lie { ticks: 0 }; return }
         // (One who had fallen gets up by `Mode::Lie`'s own timer.)
         if b.rise == Rise::ByItself && matches!(b.mode, Mode::Collapse(_) | Mode::Posture(_)) { self.act(id, crate::Act::Stand, sim); }
     }

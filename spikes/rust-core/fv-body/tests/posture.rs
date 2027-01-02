@@ -84,6 +84,9 @@ fn until(sim: &mut Sim, bodies: &mut Bodies, t: &mut u64, n: u64, want: impl Fn(
     panic!("not reached in {n} ticks: {all:?} mode {:?}", bodies.list[0].mode)
 }
 
+/// The cells under the soles of a body's planted feet.
+fn soles(b: &Body, w: &World) -> Vec<[i64; 3]> { b.plants().flat_map(|p| fv_body::sole_cells(b, w, p)).map(|c| c.0).collect() }
+
 /// Each posture's weight is on the cells the posture rests on and sums to
 /// exactly the weight, every tick of getting down, holding and getting up.
 #[test]
@@ -103,11 +106,11 @@ fn each_postures_loads_sum_to_the_weight() {
         assert!(bodies.loads.iter().all(|l| l.0[2] == ground), "{p:?} on the ground's top cells: {:?}", bodies.loads);
         let b = &bodies.list[0];
         let along = |c: &[i64; 3]| (c[0] * CELL + CELL / 2 - b.pos[0]) / 1000;
-        let feet: Vec<[i64; 3]> = b.plants().map(|f| f.cell).collect();
+        let feet: Vec<[i64; 3]> = soles(b, &sim.world);
         let spots: Vec<i64> = bodies.loads.iter().map(|l| along(&l.0)).collect();
         eprintln!("{p:?}: down in {down} ticks ({got:?}); loads {:?} (mm ahead of the soles {spots:?}); weight {w}", bodies.loads);
         match p {
-            // On the feet only.
+            // On the soles of the feet only.
             Posture::Stoop => assert!(bodies.loads.iter().all(|l| feet.contains(&l.0)), "{:?} {feet:?}", bodies.loads),
             // Knees ahead of the soles, the feet behind.
             Posture::Kneel => {
@@ -129,7 +132,7 @@ fn each_postures_loads_sum_to_the_weight() {
         assert_eq!(bodies.act(1, Act::Stand, &mut sim), None);
         until(&mut sim, &mut bodies, &mut t, 200, |o| *o == Outcome::Up);
         assert_eq!(bodies.list[0].mode, Mode::Stand);
-        assert!(bodies.loads.iter().all(|l| bodies.list[0].plants().any(|f| f.cell == l.0)));
+        assert!(bodies.loads.iter().all(|l| soles(&bodies.list[0], &sim.world).contains(&l.0)));
     }
 }
 
@@ -755,10 +758,7 @@ fn he_gets_up_again_in_the_meadow() {
     let bare = play(field());
     for (high, gap) in [(1, true), (3, true), (1, false), (3, false)] {
         let grass = play(meadow_of(GRASS, high, gap));
-        // (Known gap: grass bears nothing, so on top of 30 cm of it what is under each foot crumples a
-        // cell the moment he stands there, and his feet are planted lower once he is up again.)
-        // In 5 cm cells a foot presses four times as hard on the one it is on, and 10 cm of grass does it too.
-        let most = if high == 3 && !gap { 0.11 } else if CELL < DM { 0.05 } else { 0.03 };
+        let most = 0.03;
         assert!(grass <= bare + most, "in grass {high}0 cm high (a bare spot: {gap}) a joint went {grass} m in a tenth of a tick, {bare} on bare ground");
     }
 }

@@ -161,7 +161,7 @@ pub fn hug(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outcom
 }
 
 /// `id` picks `partner` up (both on the ground and still; the partner may
-/// be lying). The carrier gets `Lifted { mass }` when the lift is done, and
+/// be lying, or have come down where it stood). The carrier gets `Lifted { mass }` when the lift is done, and
 /// `SetDown` when it has set the load down again (`Act::Stand`). Refused
 /// if the carrier's store can't pay for the lift.
 pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outcome> {
@@ -169,7 +169,7 @@ pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outc
     if i == j { return Some(Outcome::Refused) }
     let (a, b) = pair(list, i, j);
     let (d, dz) = apart(a, b);
-    let ok_b = matches!(b.mode, Mode::Stand | Mode::Lie { .. }) && b.vel == [0; 3];
+    let ok_b = (matches!(b.mode, Mode::Stand | Mode::Lie { .. }) || crate::collapse::down(b) && b.faint != crate::wounds::Faint::Dying) && b.vel == [0; 3];
     if a.mode != Mode::Stand || a.vel != [0; 3] || !ok_b || d > CARRY_REACH || dz > LEVEL
         || b.mass() as i128 * 1000 > a.mass() as i128 * CARRY_MAX_PERMILLE as i128 { return Some(Outcome::Refused) }
     // The whole lift, paid ahead: to the carrier's level, then up over the
@@ -341,7 +341,8 @@ fn carrier_step(a: &mut Body, b: &mut Body, mut j: Joint, w: &World, out: &mut V
                 set_down(a, b, w);
                 a.mode = Mode::Stand;
                 out.push((a.id, Outcome::SetDown));
-                out.push((b.id, Outcome::Up));
+                // (One whose leg is broken is laid down: `bone`.)
+                if b.wounds.bears_weight() { out.push((b.id, Outcome::Up)) } else { b.lift_feet(); b.mode = Mode::Lie { ticks: 0 } }
                 return;
             }
         }
@@ -374,7 +375,7 @@ fn set_down(a: &Body, b: &mut Body, w: &World) {
     let here = [a.pos[0], a.pos[1]];
     let ahead = [a.pos[0] + a.facing[0] * 400, a.pos[1] + a.facing[1] * 400];
     let z = a.feet_cell()[2] - 1;
-    let t = ground::trace(w, here, ahead, z, 0, 0, b.build.rows());
+    let t = ground::trace(b, w, here, ahead, z, 0, 0, b.build.rows());
     let to = if t.stop.is_none() && t.z == z { ahead } else { here };
     b.pos[0] = to[0];
     b.pos[1] = to[1];
@@ -393,7 +394,7 @@ fn carry_walk(a: &mut Body, b: &mut Body, j: &mut Joint, w: &World, goal: [i64; 
     a.turn = walk::turned(a.facing, facing);
     (a.facing, b.facing) = (facing, facing);
     let next = [here[0] + v[0], here[1] + v[1]];
-    let t = ground::trace(w, here, next, a.feet_cell()[2] - 1, a.build.up_rows(), a.build.down_rows(), cells_ceil(a.build.height + CARRY_HEADROOM));
+    let t = ground::trace(a, w, here, next, a.feet_cell()[2] - 1, a.build.up_rows(), a.build.down_rows(), cells_ceil(a.build.height + CARRY_HEADROOM));
     move_both(a, b, [v[0], v[1], 0]);
     let to = t.to;
     let z = t.z;

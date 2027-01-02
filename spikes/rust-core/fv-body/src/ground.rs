@@ -1,6 +1,7 @@
 //! What a body can find in the cells around it. The world labels nothing
 //! walkable (22.4): a body reads matter and decides.
 
+use crate::body::Body;
 use crate::units::{cells_ceil, CELL};
 use fv_core::substance::NONE;
 use fv_core::world::World;
@@ -29,13 +30,45 @@ pub fn soft(s: &fv_core::substance::Substance) -> bool { s.full_mass.0 > 0 && s.
 
 /// Whether what is in cell `c` gives way under somebody who lies, sits or kneels down on it:
 /// it is [`soft`], alight or not. (It isn't flattened for whoever comes next: a cell of grass has
-/// no such state. Standing, a dense tuft still counts as footing, [`solid`].)
+/// no such state.)
 pub fn gives(w: &World, c: [i64; 3]) -> bool {
     inside_xy(w, c[0], c[1]) && c[2] >= 0 && c[2] < w.nz as i64 && soft(&w.subs[w.get(c[0] as usize, c[1] as usize, c[2] as usize).substance as usize])
 }
 
 /// Whether a body at rest can take up cell `c`: open, or what is in it [`gives`].
 pub fn yields(w: &World, c: [i64; 3]) -> bool { open(w, c) || gives(w, c) }
+
+/// Whether what is in cell `c` is soft plants that grow or lie on firm ground no more than [`PRESS`] below its top: a
+/// foot goes down through them to that, and legs wade through them. (Grass on soil, leaves on the
+/// floor or over a branch; not a crown's leaves with only air under them, nor a hedge higher than that.)
+pub fn rooted(w: &World, c: [i64; 3]) -> bool {
+    if !gives(w, c) { return false }
+    let mut z = c[2] - 1;
+    while (c[2] - z) * CELL <= PRESS && gives(w, [c[0], c[1], z]) { z -= 1 }
+    (c[2] - z) * CELL <= PRESS && !yields(w, [c[0], c[1], z])
+}
+
+/// Whether cell `c` holds something that stops a foot or a leg: [`solid`], and not soft plants on firm ground
+/// ([`rooted`]).
+pub fn firm(w: &World, c: [i64; 3]) -> bool { solid(w, c) && !rooted(w, c) }
+
+/// Whether cell `c` is in the way of body `b`: what is [`firm`]; for a bird, light as it is, all that is [`solid`].
+pub fn blocks(b: &Body, w: &World, c: [i64; 3]) -> bool { if b.build.wing().is_some() { solid(w, c) } else { firm(w, c) } }
+
+/// Whether there is any wood in cell `c`, however thin.
+pub fn wood(w: &World, c: [i64; 3]) -> bool {
+    if !inside_xy(w, c[0], c[1]) || c[2] < 0 || c[2] >= w.nz as i64 { return false }
+    let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
+    matches!(cell.substance, fv_core::substance::WOOD | fv_core::substance::KINDLING) && cell.solid_mass().0 > 0
+}
+
+/// Whether body `b` can stand on cell `c`: on a living twig if that bears it, however thin it is or thick
+/// ([`crate::Bodies::feel_twigs`]), or if a foot of its is on it already (when it plants its feet afresh, between ticks); else on what
+/// [`blocks`] it.
+pub fn holds(b: &Body, w: &World, c: [i64; 3]) -> bool {
+    if let Some(t) = b.twigs.iter().find(|t| t.0 == c) { return t.1 }
+    blocks(b, w, c) || b.plants().any(|p| p.cell == c) && wood(w, c)
+}
 
 /// The room a standable support needs open over it, µm (a foot and an
 /// ankle, 20 cm), and in cells.
@@ -45,9 +78,17 @@ pub const FOOT_ROWS: i64 = cells_ceil(FOOT_ROOM);
 /// The highest standable support under or near a foot at column (x, y):
 /// the top face of a solid cell with [`FOOT_ROOM`] open above it, searched from
 /// `from_z` (a cell row) up `up` rows and down `down` rows, nearest first
-/// (ties go up). Returns the support cell's z.
+/// (ties go up). Soft plants on firm ground are neither support nor in the way ([`firm`]). Returns the support cell's z.
 pub fn support(w: &World, x: i64, y: i64, from_z: i64, up: i64, down: i64) -> Option<i64> {
-    let stands = |z: i64| solid(w, [x, y, z]) && (1..=FOOT_ROWS).all(|k| open(w, [x, y, z + k]));
+    nearest(from_z, up, down, |z| firm(w, [x, y, z]) && (1..=FOOT_ROWS).all(|k| !firm(w, [x, y, z + k])))
+}
+
+/// [`support`] for body `b`, by what [`holds`] it and what [`blocks`] it.
+pub fn support_of(b: &Body, w: &World, x: i64, y: i64, from_z: i64, up: i64, down: i64) -> Option<i64> {
+    nearest(from_z, up, down, |z| holds(b, w, [x, y, z]) && (1..=FOOT_ROWS).all(|k| !blocks(b, w, [x, y, z + k])))
+}
+
+fn nearest(from_z: i64, up: i64, down: i64, stands: impl Fn(i64) -> bool) -> Option<i64> {
     for d in 0..=up.max(down) {
         if d <= up && stands(from_z + d) { return Some(from_z + d) }
         if d > 0 && d <= down && stands(from_z - d) { return Some(from_z - d) }
@@ -72,9 +113,9 @@ pub fn bed(w: &World, x: i64, y: i64, under: i64, down: i64) -> Option<i64> {
 }
 
 /// Whether a body `height` cells tall ([`crate::body::Build::rows`]) can stand with its feet on top of
-/// cell row `z` (the support) at column (x, y): its whole column open.
+/// cell row `z` (the support) at column (x, y): nothing [`firm`] in its whole column.
 pub fn clear(w: &World, x: i64, y: i64, z: i64, height: i64) -> bool {
-    (1..=height).all(|k| open(w, [x, y, z + k]))
+    (1..=height).all(|k| !firm(w, [x, y, z + k]))
 }
 
 /// The top of a support cell, µm.
@@ -150,22 +191,22 @@ pub enum Stop {
     Edge,
 }
 
-/// Trace a body standing on support row `z0` moving from `a` to `b`
+/// Trace body `who` standing on support row `z0` moving from `a` to `b`
 /// through every column on the way: each must have standing room
 /// (`support` within `up` / `down` rows of the last, and `height` rows
 /// clear above it), else the move stops at the edge of the last good one.
-pub fn trace(w: &World, a: [i64; 2], b: [i64; 2], z0: i64, up: i64, down: i64, height: i64) -> Trace {
+pub fn trace(who: &Body, w: &World, a: [i64; 2], b: [i64; 2], z0: i64, up: i64, down: i64, height: i64) -> Trace {
     let cols = columns(a, b);
     let mut z = z0;
     for k in 1..cols.len() {
         let c = cols[k];
         let stop = if !inside_xy(w, c[0], c[1]) { Some(Stop::Wall) } else {
-            match support(w, c[0], c[1], z, up, down) {
-                Some(s) if clear(w, c[0], c[1], s, height) => { z = s; None }
+            match support_of(who, w, c[0], c[1], z, up, down) {
+                Some(s) if (1..=height).all(|k| !blocks(who, w, [c[0], c[1], s + k])) => { z = s; None }
                 Some(_) => Some(Stop::Wall),
                 None => {
                     // Matter at the feet (within a foot's room): a wall.
-                    if (1..=FOOT_ROWS).any(|k| solid(w, [c[0], c[1], z + k])) { Some(Stop::Wall) } else { Some(Stop::Edge) }
+                    if (1..=FOOT_ROWS).any(|k| blocks(who, w, [c[0], c[1], z + k])) { Some(Stop::Wall) } else { Some(Stop::Edge) }
                 }
             }
         };

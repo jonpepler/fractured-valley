@@ -15,7 +15,7 @@ use fv_core::rad::Sky;
 use fv_core::scene::{bond_all, natural_bonds};
 use fv_core::sim::Sim;
 use fv_core::substance::*;
-use fv_core::units::celsius;
+use fv_core::units::{celsius, Mass};
 
 /// 1.6 m × 0.8 m of soil with a cell of grass on it everywhere, at 15 °C. (Small: a tick here
 /// costs about 3 µs a cell, air too.)
@@ -159,6 +159,37 @@ fn what_it_cannot_digest_leaves_it() {
     assert!(out >= b.build.mass / 1_000_000 * LOAD && b.stomach_mass < full / 2, "{out} out, {} of {full} left", b.stomach_mass);
     let (s, c) = copy.unwrap();
     assert_eq!((s.hash(), c.digest()), (sim.hash(), bodies.digest()));
+}
+
+/// On ground frozen through, its pores full of ice, it leaves its dung dry: ice takes up the room
+/// water would.
+#[test]
+fn on_frozen_ground_its_dung_goes_dry() {
+    let mut w = common::world(16, 8, 15, 7, celsius(-5));
+    let subs = w.subs.clone();
+    let mut soil = Cell::solid_of(SOIL, 1000, 0, celsius(-5), &subs);
+    soil.ice = Mass(soil.water_capacity(&subs).0 / 100 * 95);
+    soil.set_temperature(celsius(-5), &subs);
+    // (Its leaves' water liquid yet: what it drinks with them is what it could leave.)
+    let grass = Cell::solid_of(GRASS, 1000, 1_000, celsius(-5), &subs);
+    for z in 0..5 { for y in 0..8 { for x in 0..16 { common::set(&mut w, x, y, z, if z == 4 { grass } else { soil }) } } }
+    bond_all(&mut w, natural_bonds);
+    let (mut sim, mut bodies) = (Sim::new(w, Sky::NIGHT), one(Build::HARE));
+    run(&mut sim, &mut bodies, 3, "a hare");
+    let wet = |sim: &Sim| -> i64 { sim.world.cells.iter().filter(|c| c.substance == SOIL).map(|c| c.water.0 + c.ice.0).sum() };
+    assert_eq!(graze(&mut sim, &mut bodies, 5_000_000), None);
+    for _ in 0..20_000 {
+        sim.step();
+        let (was, before, gut) = (bodies.pours, wet(&sim), bodies.list[0].gut_water);
+        bodies.step(&mut sim);
+        if bodies.pours > was {
+            assert!(gut > 1_000_000, "{gut} µg of water it could leave");
+            check(&sim, &bodies, "a hare on frozen ground");
+            assert!(wet(&sim) <= before, "{} µg of water into soil full of ice", wet(&sim) - before);
+            return;
+        }
+    }
+    panic!("no dung");
 }
 
 /// It dies with a full gut: what is in it goes back to the world, books closed.

@@ -620,14 +620,14 @@ pub fn film(w: &World, cell: [i64; 3], face: u8) -> u8 {
     let outside = add(cell, FACE_N[face as usize]);
     if in_box(w, outside) {
         let oc = w.get(outside[0] as usize, outside[1] as usize, outside[2] as usize);
-        if oc.substance == NONE && oc.water.0 > 0 { return 255 }
+        if oc.open_water() { return 255 }
     }
     // (The world's own floor and sides are dry stone, as [`descriptor`] has it.)
     if !in_box(w, cell) { return 0 }
     let c = w.get(cell[0] as usize, cell[1] as usize, cell[2] as usize);
     let typical = c.solid_mass().0 as i128 * w.subs[c.substance as usize].typical_moisture as i128 / 1000;
     let cap = c.water_capacity(&w.subs).0 as i128;
-    let wet = c.water.0 as i128 - typical;
+    let wet = (c.water.0 + c.ice.0) as i128 - typical;
     if wet <= 0 { return 0 }
     if cap <= typical { return 255 }
     (wet * 255 / (cap - typical)).min(255) as u8
@@ -1749,7 +1749,7 @@ pub fn break_off(b: &Body, sim: &mut fv_core::sim::Sim, h: &Hold) -> bool {
     let free = |q: [i64; 3]| -> bool {
         if !in_box(w, q) || w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_none() { return false }
         let a = w.get(q[0] as usize, q[1] as usize, q[2] as usize);
-        a.substance == NONE && a.solid_mass().0 == 0 && a.water.0 == 0
+        a.substance == NONE && a.solid_mass().0 == 0 && a.water.0 == 0 && a.ice.0 == 0
     };
     let own = cell_of(add(b.pos, [0, 0, com_h(b)]));
     let Some(dest) = [add(h.cell, FACE_N[h.face as usize]), own].into_iter().find(|&q| free(q)) else { return false };
@@ -1758,19 +1758,24 @@ pub fn break_off(b: &Body, sim: &mut fv_core::sim::Sim, h: &Hold) -> bool {
     let mut to = *w.get(dest[0] as usize, dest[1] as usize, dest[2] as usize);
     let share = |v: i64| (v as i128 * num / den) as i64;
     let parts = src.solid.map(|m| share(m.0));
-    let (water, skin, core, nuclear) = (share(src.water.0), share(src.skin.0), share(src.solid_energy.0), share(src.nuclear.0));
+    let (water, ice, skin, core, nuclear) = (share(src.water.0), share(src.ice.0), share(src.skin.0), share(src.solid_energy.0), share(src.nuclear.0));
     let mut from = src;
     for k in 0..3 { from.solid[k].0 -= parts[k]; to.solid[k].0 += parts[k] }
     from.water.0 -= water;
+    from.ice.0 -= ice;
     from.skin.0 -= skin;
     from.solid_energy.0 -= core;
     from.nuclear.0 -= nuclear;
     to.substance = src.substance;
     to.bonds = 0;
     to.water.0 += water;
+    to.ice.0 += ice;
     to.skin.0 += skin;
     to.solid_energy.0 += core;
     to.nuclear.0 += nuclear;
+    // (Ice's chemical energy rounds down in each cell: the odd µJ is heat.)
+    let chem = |c: &fv_core::cell::Cell| ice_chemical(c.ice).0;
+    to.solid_energy.0 += chem(&src) - chem(&from) - chem(&to);
     // Within the world: nothing crosses its edge, so its books don't move.
     // `place` refuses solid where a piece lies, which `free` can't rule
     // out: then nothing moves. Taking matter away is never refused. Both

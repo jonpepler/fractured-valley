@@ -69,7 +69,7 @@ use crate::body::*;
 use crate::units::*;
 use fv_core::cell::{CHAR, MINERAL, VOLATILE};
 use fv_core::sim::Sim;
-use fv_core::substance::{Substance, CHAR_CHEMICAL, GRASS, KINDLING, LEAVES, WOOD};
+use fv_core::substance::{ice_chemical, Substance, CHAR_CHEMICAL, GRASS, KINDLING, LEAVES, WOOD};
 
 /// The most a hand takes at once, µg (2 kg).
 pub const HAND_LOAD: i64 = 2_000_000_000;
@@ -279,7 +279,10 @@ pub fn reach2(b: &Body, c: [i64; 3]) -> i128 {
 
 /// What a hand would take from cell `c` now, and the lift's cost (q), or
 /// `None` if there's nothing it can take there.
-struct Piece { parts: [i64; 3], water: i64, skin: i64, core: i64, nuclear: i64, chem: i64, mass: i64, lift: i128 }
+/// `water` counts the ice taken (`ice`, out of it): a hand holds no ice,
+/// so it goes as water with its heat and its freezing offset (in `chem`),
+/// the same energy as the water it melts to, and the books stay exact.
+struct Piece { parts: [i64; 3], water: i64, ice: i64, skin: i64, core: i64, nuclear: i64, chem: i64, mass: i64, lift: i128 }
 
 fn piece(b: &Body, c: [i64; 3], sim: &Sim) -> Option<Piece> {
     let w = &sim.world;
@@ -288,18 +291,18 @@ fn piece(b: &Body, c: [i64; 3], sim: &Sim) -> Option<Piece> {
     let cell = w.get(x, y, z);
     let solid = cell.solid_mass().0;
     if solid <= 0 { return None }
-    let all = solid + cell.water.0;
+    let all = solid + cell.water.0 + cell.ice.0;
     // Share num/den of everything: all of it, or a hand's load.
     let (num, den) = (all.min(HAND_LOAD) as i128, all as i128);
     let share = |v: i64| (v as i128 * num / den) as i64;
     let parts = cell.solid.map(|m| share(m.0));
-    let water = share(cell.water.0);
-    let chem = chemical(&w.subs[cell.substance as usize], parts);
+    let (ice, water) = (share(cell.ice.0), share(cell.water.0) + share(cell.ice.0));
+    let chem = chemical(&w.subs[cell.substance as usize], parts) + (ice_chemical(cell.ice) - ice_chemical(cell.ice - fv_core::units::Mass(ice))).0;
     let mass = parts.iter().sum::<i64>() + water;
     if mass <= 0 { return None }
     // Lifting it to the hand: muscle work at 25 % efficiency, to heat.
     let lift = potential(mass, b.pos[2] + b.build.scaled(HAND_Z) - (c[2] * CELL + CELL / 2));
-    Some(Piece { parts, water, skin: share(cell.skin.0), core: share(cell.solid_energy.0), nuclear: share(cell.nuclear.0), chem, mass, lift })
+    Some(Piece { parts, water, ice, skin: share(cell.skin.0), core: share(cell.solid_energy.0), nuclear: share(cell.nuclear.0), chem, mass, lift })
 }
 
 /// Start taking matter from cell `c` into `hand` (module docs): `Refused`
@@ -343,7 +346,8 @@ fn grasp(b: &mut Body, c: [i64; 3], hand: usize, sim: &mut Sim) -> i64 {
     let mut cm = *sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize);
     let substance = cm.substance;
     for k in 0..3 { cm.solid[k].0 -= p.parts[k] }
-    cm.water.0 -= p.water;
+    cm.water.0 -= p.water - p.ice;
+    cm.ice.0 -= p.ice;
     cm.skin.0 -= p.skin;
     cm.solid_energy.0 -= p.core;
     cm.nuclear.0 -= p.nuclear;

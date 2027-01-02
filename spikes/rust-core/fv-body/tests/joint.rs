@@ -140,7 +140,8 @@ fn carry_run(carry: bool) -> (i128, u64) {
             stride.0 += total as i128;
             stride.1 += 1;
             stride.2 = cyc;
-            assert!(bodies.loads.iter().all(|l| l.0[0] >= 4), "all of it under the carrier: {:?}", bodies.loads);
+            // (No further back than 15 cm behind where it set out, the back of its sole.)
+            assert!(bodies.loads.iter().all(|l| (l.0[0] + 1) * CELL > 55 * CELL / 10 - 150_000), "all of it under the carrier: {:?}", bodies.loads);
             let (a, b) = (&bodies.list[0], &bodies.list[1]);
             assert_eq!([a.pos[0], a.pos[1], a.vel[0]], [b.pos[0], b.pos[1], b.vel[0]]);
             // Slowed to 1 m/s, but for setting off (5 ticks) and stopping (the

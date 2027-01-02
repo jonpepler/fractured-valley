@@ -100,6 +100,51 @@ fn it_breaks_whatever_he_does_on_it() {
     }
 }
 
+/// Dropped `dm` onto the middle of the branch, which bears `mn` on it: what came of it, how many limbs broke, the
+/// body, and its landings. The books checked every tick.
+fn drop_onto(build: Build, dm: i64, mn: i64) -> (Vec<Outcome>, usize, Body, Vec<fv_body::land::Landing>) {
+    let mut sim = scene(WOOD);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, build, build.mass, [20 * DM, 8 * DM, (22 + dm) * DM], build.store_uj()));
+    if dm > 0 { bodies.list[0].mode = Mode::Fall { from_z: (22 + dm) * DM } }
+    let (mut out, mut broke, mut landings) = (Vec::new(), 0, Vec::new());
+    for tick in 0..80 {
+        broke += bodies.snap_branches(&mut sim, |w, on| all_or_none(w, on, Some(mn)));
+        assert_eq!((bodies.list[0].gap(), bodies.list[0].first_impossible()), ((0, 0), None), "tick {tick}");
+        bodies.write_loads(&mut sim.world);
+        sim.step();
+        out.extend(bodies.step(&mut sim).into_iter().map(|o| o.1));
+        landings.extend(bodies.landings(sim.world.tick).map(|l| *l.1));
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "tick {tick}");
+        assert_eq!((bodies.list[0].gap(), bodies.list[0].first_impossible()), ((0, 0), None), "tick {tick}");
+    }
+    (out, broke, bodies.list.remove(0), landings)
+}
+
+/// A limb that holds six times a man's weight bears him standing, and dropped on from a hand's
+/// breadth; dropped on from two metres it breaks, and he goes on through it to the ground 2 m down, slower than if it
+/// had not been there and faster than if it had stopped him. A bough five times as strong catches him.
+#[test]
+fn a_fall_breaks_a_branch_that_bears_him_standing() {
+    let man = Build::MAN.mass / 1_000_000 * 981 / 100; // mN
+    for dm in [0, 1] {
+        let (out, broke, b, _) = drop_onto(Build::MAN, dm, 6 * man);
+        assert_eq!((broke, b.pos[2]), (0, 22 * DM), "from {dm} dm: {out:?}");
+    }
+    let (out, broke, b, l) = drop_onto(Build::MAN, 20, 6 * man);
+    println!("limb of 6 weights, from 2 m: {out:?}, {l:?}");
+    let Some(Outcome::Fell { drop, speed, .. }) = out.iter().find(|o| matches!(o, Outcome::Fell { .. })) else { panic!("{out:?}") };
+    assert_eq!((broke, *drop, l.len()), (1, 40 * DM, 1), "one fall, all the way");
+    assert!(b.pos[2] == 2 * DM && l[0].cell[2] < 2 * common::S as i64);
+    let free = |dm: i64| isqrt(2 * G as i128 * (dm * DM) as i128) as i64;
+    assert!(*speed < free(40) - free(40) / 50 && *speed > free(20), "{speed} of {}", free(40));
+    let (out, broke, b, l) = drop_onto(Build::MAN, 20, 30 * man);
+    assert_eq!((broke, b.pos[2], l.len()), (0, 22 * DM, 1), "{out:?}");
+    // A tit may drop on one that bears a twentieth of him.
+    let (out, broke, b, _) = drop_onto(Build::GREAT_TIT, 5, man / 20);
+    assert_eq!((broke, b.pos[2]), (0, 22 * DM), "{out:?}");
+}
+
 /// A real birch, nine years old: a limb too thin for a man breaks off whole when he is set down
 /// on it, the books exact, and bears a great tit. (He may be left on what is beside it.)
 /// (With 10 cm cells: fv-plants' figures are for those, and it has no 5 cm ones yet, WO25.)

@@ -579,6 +579,44 @@ fn the_guts_contents_go_into_the_carcass() {
     }
 }
 
+/// A last meal isn't fat. A body that died with food in its gut has no more fat to rot
+/// than one that died empty, and with no flies keeps no larger share of its soft matter,
+/// a month or a year on: a big body, whose fat lies in cells of its own, and small ones that have it mixed in.
+#[test]
+fn a_last_meal_rots_with_the_body_and_is_not_taken_for_fat() {
+    use fv_rot::{kin::DAY_MS, Rot, LIT_S};
+    // Leaves, wet: 700 g of water a kg, 18.1 MJ a kg dry; or lean meat.
+    let (leaves, meat) = ((700, 5_430), (697, 4_310));
+    for (what, build, share, (wet, kj)) in [("a man, leaves", Build::MAN, 20, leaves), ("a man, meat", Build::MAN, 20, meat), ("a hare", Build::HARE, 40, leaves), ("a great tit", Build::GREAT_TIT, 40, leaves)] {
+        let run = |fed: bool| {
+            let mut sim = Sim::new(scene(true), Sky::NIGHT);
+            let mut bodies = Bodies::default();
+            let id = bodies.place(20 * S as i64, 12 * S as i64, 4 * S as i64, build, &sim.world);
+            let b = bodies.get_mut(id).unwrap();
+            let gut = if fed { b.mass() * share / 1_000 } else { 0 };
+            (b.stomach_mass, b.gut_water, b.stomach) = (gut, gut * wet / 1_000, q_of_uj(gut * kj));
+            b.gut_heat = q_of_uj(die::warmth_uj([gut - b.gut_water, 0, 0], b.gut_water, die::FLESH_HEAT));
+            (b.start_energy, b.start_mass) = (b.energy(), b.mass());
+            let d = bodies.die(id, &mut sim).unwrap();
+            let mut rot = Rot::new();
+            rot.params.insects = false;
+            for &c in &d.flesh { assert!(rot.adopt(&sim, c.map(|v| v as usize))) }
+            let fat: i64 = rot.patches.values().map(|p| p.pool[LIT_S] as i64).sum();
+            let soft = |sim: &Sim| d.flesh.iter().map(|&c| cell(sim, c).solid[0].0).sum::<i64>();
+            let had = soft(&sim);
+            let left = [30, 335].map(|n| { for _ in 0..n { rot.advance(&mut sim, DAY_MS) } soft(&sim) });
+            check(&sim, &bodies, what);
+            rot.check(&sim).unwrap();
+            (fat, had, left)
+        };
+        let ((fat, had, left), (fat_fed, had_fed, left_fed)) = (run(false), run(true));
+        eprintln!("{what}: mg of fat {} empty, {} fed; g of soft matter {} and {}, after a month {} and {}, a year {} and {}", fat / 1000, fat_fed / 1000,
+            had / 1_000_000, had_fed / 1_000_000, left[0] / 1_000_000, left_fed[0] / 1_000_000, left[1] / 1_000_000, left_fed[1] / 1_000_000);
+        assert!((fat_fed - fat).abs() <= fat / 1_000 + 1_000, "{what}: {fat_fed} µg of fat fed, {fat} empty");
+        for k in 0..2 { assert!(left_fed[k] as f64 / had_fed as f64 <= left[k] as f64 / had as f64 + 0.002, "{what}: the meal keeps longer than the body: {left:?} of {had}, {left_fed:?} of {had_fed}") }
+    }
+}
+
 /// The dead seen from above: how many cells of flesh lie in each column.
 fn plan_of(d: &Death) -> (Vec<String>, [i64; 3]) {
     let r = |k: usize| (d.flesh.iter().map(|c| c[k]).min().unwrap(), d.flesh.iter().map(|c| c[k]).max().unwrap());
@@ -770,8 +808,9 @@ fn a_little_fat_is_in_the_flesh() {
 
 /// In a sealed stone room, 3.8 × 2.2 × 1.5 m inside: a death takes nothing from the air
 /// of any other cell, and no air comes or goes after. (Alive, a body takes up
-/// none of the air's room in this engine; lying as flesh it does, so what made
-/// way for it is out of the room's air, not squeezed into the rest.)
+/// room too, with `Bodies::airs` on (`air`), but its air is in the cells beside it, and comes back as
+/// it dies, as if it had walked out; what makes way for its flesh then is out
+/// of the room's air, not squeezed into the rest.)
 #[test]
 fn a_death_in_a_sealed_room_leaves_its_air_alone() {
     let mut w = scene(true);
@@ -780,9 +819,9 @@ fn a_death_in_a_sealed_room_leaves_its_air_alone() {
     let shut = |x: usize, y: usize, z: usize| x == 0 || y == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1;
     for z in 4..nz { for y in 0..ny { for x in 0..nx { if shut(x, y, z) { common::set(&mut w, x, y, z, stone) } } } }
     bond_all(&mut w, natural_bonds);
-    let run = |dies: bool| {
+    let run = |dies: bool, airs: bool| {
         let mut sim = Sim::new(w.clone(), Sky::NIGHT);
-        let mut bodies = Bodies::default();
+        let mut bodies = Bodies { airs, ..Default::default() };
         bodies.add(Body::new(1, Build::MAN, Build::MAN.mass, at(20, 12), Build::MAN.store_uj()));
         for _ in 0..20 { sim.step(); bodies.step(&mut sim); }
         // The air inside the walls (the flesh's pores too), without its
@@ -793,7 +832,15 @@ fn a_death_in_a_sealed_room_leaves_its_air_alone() {
             for z in 4 * S..(nz - 1) * S { for y in S..(ny - 1) * S { for x in S..(nx - 1) * S { t += dry(sim.world.get(x, y, z)) as i128 } } }
             t
         };
-        let before = sim.world.clone();
+        // The room with nobody in it: the air is back where they stood.
+        let before = {
+            let mut left = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+            assert_eq!(left.hash(), sim.hash());
+            Bodies::default().step(&mut left);
+            assert_eq!(left.hash() != sim.hash(), airs, "somebody stood there");
+            assert_eq!(all(&left), all(&sim));
+            left.world
+        };
         let mut lies = Vec::new();
         if dies {
             let pos = bodies.list[0].pos;
@@ -828,21 +875,24 @@ fn a_death_in_a_sealed_room_leaves_its_air_alone() {
         for k in [Gas::Oxygen, Gas::Nitrogen, Gas::CarbonDioxide].map(|k| k as usize) {
             if dies { assert_eq!(sim.totals().gas_mass[k] - gas[k], sim.books.edge_gas[k] - edge[k], "gas {k}") }
         }
-        // How dense its open air is, furthest from the usual (‰).
+        // How dense its open air is, furthest from the usual (‰), in the room it has:
+        // a cell the living man fills has less.
         let usual = FRESH_AIR.iter().map(|g| g.0).sum::<i64>() as f64;
         for z in 4..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
             let c = sim.world.get(x * S, y * S, z * S);
-            if c.substance == NONE { most = most.max((c.gas.iter().map(|g| g.0).sum::<i64>() as f64 / usual - 1.0).abs() * 1000.0) }
+            if c.substance == NONE { most = most.max((c.gas.iter().map(|g| g.0).sum::<i64>() as f64 / (usual * c.gas_volume_ml(&sim.world.subs) as f64 / CELL_VOLUME_ML as f64) - 1.0).abs() * 1000.0) }
         } } }
         (start, all(&sim), most, lies.len(), sim.books.edge_gas, sim.books.climate_gas)
     };
-    let (alive, dead) = (run(false), run(true));
-    eprintln!("alive: {alive:?}\ndead: {dead:?}");
-    let seeps = |r: &(i128, i128, f64, usize, [i128; GASES], [i128; GASES])| (r.1 - r.0) as f64 / r.0 as f64 * 1e6;
-    eprintln!("into the walls' pores: {:.2} ppm beside the living, {:.2} beside the dead", seeps(&alive), seeps(&dead));
-    assert!(seeps(&dead).abs() < 20.0 && seeps(&alive).abs() < 20.0, "the room keeps its air");
-    // (Warmest, so thinnest, against the body: nearer at 5 cm.)
-    assert!(dead.2 < 100.0 && alive.2 < 100.0, "as dense as warm air is: {} and {} ‰", dead.2, alive.2);
+    for airs in [false, true] {
+        let (alive, dead) = (run(false, airs), run(true, airs));
+        eprintln!("alive: {alive:?}\ndead: {dead:?}");
+        let seeps = |r: &(i128, i128, f64, usize, [i128; GASES], [i128; GASES])| (r.1 - r.0) as f64 / r.0 as f64 * 1e6;
+        eprintln!("into the walls' pores: {:.2} ppm beside the living, {:.2} beside the dead", seeps(&alive), seeps(&dead));
+        assert!(seeps(&dead).abs() < 20.0 && seeps(&alive).abs() < 20.0, "the room keeps its air");
+        // (Warmest, so thinnest, against the body: nearer at 5 cm.)
+        assert!(dead.2 < 100.0 && alive.2 < 100.0, "as dense as warm air is: {} and {} ‰", dead.2, alive.2);
+    }
 }
 
 /// A hare's 100 g of fat, too little to bear anything, lies on its trunk, not

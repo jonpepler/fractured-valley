@@ -25,7 +25,8 @@
 //! ## Where
 //!
 //! Through the mouth ([`mouth_at`]): the open air cell it is in, else of
-//! those round the body the nearest to it, then the next, each giving no more than [`MOST_O2`] of its oxygen. The gases
+//! those round the body the nearest to it, then the next (a cell somebody
+//! fills, itself or another, `air`, after all the rest), each giving no more than [`MOST_O2`] of its oxygen. The gases
 //! leave at 37 °C and carry off the heat that made the water vapour. In a
 //! generated valley the open air is held 40 cm at a time by the levels,
 //! which take heat from a body but not yet gas, so there the breath is with
@@ -57,7 +58,7 @@ use crate::body::*;
 use crate::units::*;
 use crate::{heat_route, Route};
 use fv_core::sim::Sim;
-use fv_core::substance::{Gas, GAS_SPECIFIC_HEAT, LATENT_HEAT_VAPOUR};
+use fv_core::substance::{Gas, CELL_VOLUME_ML, GAS_SPECIFIC_HEAT, LATENT_HEAT_VAPOUR};
 use fv_core::units::{Mass, Temperature};
 
 /// Oxygen a gram of fat takes to burn, ‰ of its mass (72.5 × 31.998 /
@@ -234,15 +235,22 @@ pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) -> i64 {
         // The cell it is in, if it's further out than the air the body warms.
         let at = cell_of(m);
         if !left.contains(&at) && crate::open_air(sim, at) { left.push(at) }
+        // (It mixes into a litre of air, one cell of 10 cm \[U\]; of smaller cells, into so many as make that up, a like part in each.)
+        let mut parts = (1_000 / CELL_VOLUME_ML).max(1);
         while burnt + rest > 0 && !left.is_empty() {
-            let k = (0..left.len()).min_by_key(|&k| (far(&left[k]), left[k])).unwrap();
+            // (The body's own cells last: what air they have left is behind
+            // it or in its clothes, not before its face: `air`.)
+            let own = |c: &[i64; 3]| sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize).shut();
+            let k = (0..left.len()).min_by_key(|&k| (own(&left[k]), far(&left[k]), left[k])).unwrap();
             let c = left.swap_remove(k);
             let Some(Route::Cell(i)) = heat_route(sim, c) else { continue };
             let cell = &sim.world.cells[i];
             let has = cell.gas[Gas::Oxygen as usize].0;
-            let some = burnt.min((has as i128 * MOST_O2 as i128 / O2_PER_FAT as i128) as i64).max(0);
+            let part = |all: i64| (all + parts - 1) / parts;
+            let some = part(burnt).min((has as i128 * MOST_O2 as i128 / O2_PER_FAT as i128) as i64).max(0);
             if some == 0 && burnt > 0 { continue }
-            let (o2, co2, vapour) = gases(some, rest);
+            let wet = part(rest);
+            let (o2, co2, vapour) = gases(some, wet);
             let (e_in, e_out) = heats(o2, co2, vapour, cell.gas_temperature());
             sim.world.sleep.touch(i / fv_core::world::BRICK_CELLS);
             let cell = &mut sim.world.cells[i];
@@ -251,7 +259,8 @@ pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) -> i64 {
             cell.gas[Gas::Vapour as usize].0 += vapour;
             cell.energy.0 += e_out - e_in;
             book(b, sim, [o2, co2, vapour], e_in, e_out);
-            (burnt, rest) = (burnt - some, 0);
+            (burnt, rest) = (burnt - some, rest - wet);
+            parts = (parts - 1).max(1);
         }
         // The rest with the air outside: through the world and out of it.
         if burnt + rest > 0 {

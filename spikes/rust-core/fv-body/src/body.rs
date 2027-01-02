@@ -713,6 +713,13 @@ pub struct Body {
     /// Asleep: N is not paid (`tee::awake`). The sleep hook: nothing in
     /// fv-body sets it; a caller (a mind, a test) does.
     pub asleep: bool,
+    /// The twigs it may tread on in the coming tick, and whether each bears it: felt for by
+    /// [`crate::Bodies::feel_twigs`], and forgotten at the end of [`crate::Bodies::step`]. Not saved: between ticks it is empty.
+    pub twigs: Vec<([i64; 3], bool)>,
+    /// How strong its bones are for one of its sex, age and size (`bone::draw`): drawn at birth, never after.
+    pub bone: i32,
+    /// The landing it has just made (`land`), until its force is off the ground.
+    pub landed: Option<crate::land::Landing>,
 }
 
 /// Prints as the derived `Debug` would, except that a biped leaves out
@@ -743,6 +750,7 @@ impl std::fmt::Debug for Body {
         if self.light != crate::sight::BRIGHT { d.field("light", &self.light).field("seen", &self.seen); }
         if self.stumbles != 0 { d.field("stumbles", &self.stumbles); }
         if self.rise != Rise::ByItself { d.field("rise", &self.rise); }
+        if let Some(l) = &self.landed { d.field("landed", l); }
         d.finish()
     }
 }
@@ -750,13 +758,14 @@ impl std::fmt::Debug for Body {
 impl Body {
     /// A body standing at `pos` (µm, soles), facing +x, with `store` µJ of
     /// food energy to draw on: that much of its frame is fat (at
-    /// [`FAT_UJ_PER_UG`]), the rest lean.
+    /// [`FAT_UJ_PER_UG`]), the rest lean. Its bones are drawn by its id alone; [`crate::Bodies::place`] draws them by
+    /// the world's seed too.
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, toward: None, drawn: Drawn(None), light: crate::sight::BRIGHT, seen: Default::default(), stumbles: 0, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, dung: [0; 2], waste: [0; 2], thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
-            fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
+            fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false, twigs: Vec::new(), bone: crate::bone::draw(0, id), landed: None,
         };
         b.start_energy = b.energy();
         b.start_mass = b.mass();
@@ -798,9 +807,9 @@ impl Body {
     pub fn urge(&self) -> i64 { (self.bladder as i128 * 1_000_000_000 / (self.build.mass as i128 * crate::urine::BLADDER as i128).max(1)) as i64 }
 
     /// Whether [`crate::Act::Stand`] would get it up now: it lies (or sits,
-    /// kneels, crouches), and has it in it to rise. For its mind.
+    /// kneels, crouches), has it in it to rise, and no broken leg. For its mind.
     pub fn can_rise(&self) -> bool {
-        self.faint == crate::wounds::Faint::No && match &self.mode {
+        self.faint == crate::wounds::Faint::No && self.wounds.bears_weight() && match &self.mode {
             Mode::Rest(_) => true,
             Mode::Posture(p) => p.posture.lying(),
             Mode::Lie { ticks } => self.rise == Rise::Chosen && *ticks == 0,

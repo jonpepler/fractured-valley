@@ -117,6 +117,21 @@ fn a_crowd_on_the_plank_breaks_it_and_falls() {
     assert!(falls > 0, "they fell with it");
 }
 
+/// One man, dropped onto the plank that holds eight standing: from two metres his landing breaks it, from a hand's
+/// breadth it doesn't.
+#[test]
+fn a_man_who_drops_onto_the_plank_breaks_it() {
+    for (dm, breaks) in [(1, false), (20, true)] {
+        let (mut sim, mut bodies) = setup(1, 1, false);
+        let full = plank_cells(&sim, 1);
+        // (Over its middle.)
+        bodies.list[0].pos = [20 * DM + 50_000, 5 * DM + 50_000, (20 + dm) * DM];
+        bodies.list[0].mode = Mode::Fall { from_z: (20 + dm) * DM };
+        for t in 0..60 { tick(&mut sim, &mut bodies); check(&sim, &bodies, t) }
+        assert_eq!(plank_cells(&sim, 1) < full, breaks, "from {dm} dm");
+    }
+}
+
 /// Whether the rotten one-cell plank breaks under `kn` kN on its middle.
 fn breaks_under(kn: i64) -> bool {
     let mut sim = Sim::new(scene_rot(1, 1), Sky::NIGHT);

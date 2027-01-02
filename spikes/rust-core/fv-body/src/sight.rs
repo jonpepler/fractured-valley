@@ -42,11 +42,13 @@
 //!   feels its way, whatever it is told, for [`CATCHES`] or until it is down to that,
 //!   and then goes on as it was going: whether to stop is its mind's to choose.
 //!
-//! Gap (25 Dec 2026, owner engine; `eyes` waits for it): faint light goes through
-//! grass without a mark, so a moonlit meadow looks dark (`tests/dark.rs`).
+//! Gap (25 Dec 2026, owner engine): faint light goes through grass without a mark, so
+//! grass by moonlight has none. Since 31 Dec 2026 he stands on the ground under it, and
+//! that is marked: a moonlit meadow is as light to him as bare soil (`tests/dark.rs`),
+//! which `eyes` had waited for. Whether to switch it on is still to be decided.
 //! Gaps (25 Dec 2026, owner WO24): a real ledge 10 cm high or less, of the same stuff
 //! as the ground, trips nobody (above); people only, not animals, and none carrying somebody; no harm
-//! from the fall (landings have no force yet); an unseen step down does nothing;
+//! from the fall (`land` is for coming down on one's feet); an unseen step down does nothing;
 //! eyes used to the light see at once in the dark (they take up to 40 minutes, so one
 //! who leaves a fire sees little at first); an overcast night, darker, is as a clear one;
 //! the old see worse at 0.2 lux (8.35 mm).

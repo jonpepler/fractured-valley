@@ -12,7 +12,9 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 30, the byte 'U': as v29 with grazing, mode 14 and act 13, and a body's
+//! ## Layout (version 33, the byte 'X': as v32 with `Bodies::airs` after `eyes`. Version 32, 'W', was v31 with a body's `bone` after its `asleep`, and whether it
+//! landed on a `wall`. Version 31, 'V', was v30 with a body's landing (`land`) after its
+//! `asleep`. Version 30, 'U', was v29 with grazing, mode 14 and act 13, and a body's
 //! `dung` and `waste` after its `gut_ash`. Version 29, 'T', was v28 with what a body has `seen` and how long
 //! it `stumbles` after its `light`. Version 28, 'S', was v27 with where a body turns `toward`
 //! after its `next`. Version 27, 'R', was v26 with a body's `light` after its
@@ -54,7 +56,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBU"                       magic: "FVB" + version byte b'U' (thirty)
+//! "FVBX"                       magic: "FVB" + version byte b'X' (thirty-three)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -62,6 +64,7 @@
 //! i128 q, u64                              Bodies::soaked_q, Bodies::pours
 //! u8 0 or 1                                Bodies::dries
 //! u8 0 or 1                                Bodies::eyes
+//! u8 0 or 1                                Bodies::airs
 //! u32 w, then w × ([i64;3] cell, i64 µg, i64 µg)  Bodies::wetted
 //! u32 s, then s × ([i64;3] cell, i64 µg, i64 µg)  Bodies::bloodied
 //! ```
@@ -84,6 +87,7 @@ use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
 use crate::graze::Grazing;
 use crate::joint::{Joint, Role, Stage};
+use crate::land::Landing;
 use crate::rest::{Resting, Stage as RStage, Then};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::wounds::Faint;
@@ -93,7 +97,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBU";
+pub const MAGIC: &[u8; 4] = b"FVBX";
 /// The first version [`decode`] still reads (24 December 2026, 07:48 UTC; the browser's worlds
 /// have kept their people since 06:55). Every one since only added fields. What an older save
 /// hasn't got is given the value of a healthy person who was doing nothing of the kind: see
@@ -109,7 +113,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> { encode_as(b, MAGIC[3]) }
 /// today whatever the version; its older ones it reads by itself.)
 #[doc(hidden)]
 pub fn encode_as(b: &Bodies, version: u8) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied, month: _ } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, airs, wetted, bloodied, month: _ } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(&MAGIC[..3]);
@@ -127,6 +131,7 @@ pub fn encode_as(b: &Bodies, version: u8) -> Vec<u8> {
     if version >= b'K' { w.u64(*pours) }
     if version >= b'I' { w.bool(*dries) }
     if version >= b'R' { w.bool(*eyes) }
+    if version >= b'X' { w.bool(*airs) }
     if version >= b'J' {
         w.len(wetted.len());
         for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.urea) }
@@ -163,6 +168,7 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     // (Both off, as they were by default and as a world had to be before it had them.)
     let dries = r.since(b'I', false, R::bool)?;
     let eyes = r.since(b'R', false, R::bool)?;
+    let airs = r.since(b'X', false, R::bool)?;
     // (Nothing was waiting to go into the ground.)
     let n = r.since(b'J', 0, R::len)?;
     let mut wetted = Vec::with_capacity(n.min(1 << 12));
@@ -171,7 +177,7 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let mut bloodied = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { bloodied.push(crate::bleed::Soaked { at: r.i64s()?, volatile: r.i64()?, mass: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied, month: Default::default() })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, airs, wetted, bloodied, month: Default::default() })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.
@@ -287,6 +293,15 @@ pub fn sound(b: &Body) -> Result<(), String> {
     for h in b.hands.iter().flatten() {
         for v in h.solid.iter().chain([&h.water]) { ok("a handful", *v as i128, 0, HEAVY)? }
         ok("a handful's energy", h.energy, -MUCH, MUCH)?;
+    }
+    ok("a bone's strength", b.bone as i128, -6_000, 6_000)?;
+    if let Some(l) = &b.landed {
+        ok("a landing's time", l.tick as i128, 0, 1 << 62)?;
+        ok("how long a landing lasts", l.until as i128 - l.tick as i128, 1, crate::land::KEPT as i128)?;
+        at("where it landed", &l.cell)?;
+        for v in [l.force, l.foot, l.ground] { ok("a landing", v as i128, 0, 1 << 50)? }
+        ok("a landing's speed", l.speed as i128, 0, FAST)?;
+        ok("a landing's way", l.way as i128, 0, 10 * TALL)?;
     }
     let g = &b.gait;
     ok("a place in a stride", g.cycle as i128, 0, crate::walk::GAIT_P as i128 - 1)?;
@@ -414,7 +429,7 @@ fn put_body(w: &mut W, b: &Body, version: u8) {
     let Body {
         id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, drawn: _, light, seen, stumbles, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, dung, waste, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
-        active_sum, asleep,
+        active_sum, asleep, twigs: _, bone, landed,
     } = b;
     w.u64(*id);
     put_build(w, build);
@@ -470,6 +485,8 @@ fn put_body(w: &mut W, b: &Body, version: u8) {
     put_gait(w, gait, version);
     w.i128(*active_sum);
     w.bool(*asleep);
+    if version >= b'W' { w.u32(*bone as u32) }
+    if version >= b'V' { w.opt(landed, |w, l| put_landing(w, l, version)) }
 }
 
 fn put_gait(w: &mut W, g: &Gait, version: u8) {
@@ -633,6 +650,15 @@ fn put_mode(w: &mut W, m: &Mode) {
             for v in [at, was, from] { for p in v { w.i64s(p) } }
         }
     }
+}
+
+fn put_landing(w: &mut W, l: &Landing, version: u8) {
+    let Landing { tick, until, cell, wall, force, foot, speed, way, ground } = l;
+    w.u64(*tick);
+    w.u64(*until);
+    w.i64s(cell);
+    if version >= b'W' { w.bool(*wall) }
+    for v in [force, foot, speed, way, ground] { w.i64(*v) }
 }
 
 fn put_hold(w: &mut W, h: &Hold) {
@@ -841,8 +867,9 @@ impl R<'_> {
 }
 
 fn get_body(r: &mut R) -> Result<Body, String> {
+    let id = r.u64()?;
     Ok(Body {
-        id: r.u64()?,
+        id,
         build: get_build(r)?,
         frame: r.i64()?,
         lean: r.i64()?,
@@ -907,6 +934,11 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         },
         active_sum: r.i128()?,
         asleep: r.bool()?,
+        twigs: Vec::new(),
+        // (Drawn as for a body that is made, by its id.)
+        bone: { let old = crate::bone::draw(0, id); r.since(b'W', old, |r| Ok(r.u32()? as i32))? },
+        // (Its force had gone into the ground at once.)
+        landed: r.since(b'V', None, |r| r.opt(get_landing))?,
     })
 }
 
@@ -929,6 +961,10 @@ fn get_build(r: &mut R) -> Result<Build, String> {
         }
     };
     Ok(Build { height, leg, arm, step_up, step_down, mass, fat, plan, who })
+}
+
+fn get_landing(r: &mut R) -> Result<Landing, String> {
+    Ok(Landing { tick: r.u64()?, until: r.u64()?, cell: r.i64s()?, wall: r.since(b'W', false, R::bool)?, force: r.i64()?, foot: r.i64()?, speed: r.i64()?, way: r.i64()?, ground: r.i64()? })
 }
 
 fn get_plant(r: &mut R) -> Result<Plant, String> { Ok(Plant { cell: r.i64s()?, at: r.i64s()? }) }

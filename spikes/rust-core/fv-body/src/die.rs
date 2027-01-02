@@ -36,7 +36,7 @@
 //! after. What a hand holds is dropped as its own matter.
 //!
 //! What is in the stomach and mouth goes in too, with the food energy it
-//! still has ([`gut_parts`]): as much volatile matter as holds that energy,
+//! still has ([`gut_parts`]): as much of lean tissue's soft matter and char as holds that energy,
 //! the water that was eaten with it, and the rest, not digestible, as mineral. It
 //! shares the part cell if there is room, else it takes a cell or more of
 //! its own.
@@ -225,15 +225,22 @@ pub fn warmth_uj(solid: [i64; 3], water: i64, heat: SpecificHeat) -> i64 {
 
 /// What `mass` µg of gut contents with `uj` µJ of food energy left and
 /// `water` µg of the water they were eaten with becomes: solid parts and
-/// water, µg. Volatile matter to hold the energy (char for what is richer
-/// than that), the water, and mineral for the rest, which can't be
-/// digested (there is no waste to carry it off yet).
+/// water, µg. What holds the energy, soft matter and char as they lie in lean tissue
+/// ([`FLESH_PARTS`]; more char for what is richer than that), the water, and mineral for the
+/// rest, which can't be digested (there is no waste to carry it off yet).
+///
+/// Soft matter without the char that goes with it is fat to the engine and to rot
+/// (`fv_core::hide::fat_in`), and food isn't. So meat goes in as the meat it was; that
+/// plant food goes in as it too is [approx].
 pub fn gut_parts(mass: i64, uj: i64, water: i64) -> ([i64; 3], i64) {
     let (hv, hc) = (FLESH_CHEMICAL.0 as i128, CHAR_CHEMICAL.0 as i128);
-    let uj = uj.max(0) as i128;
-    let all_v = mass as i128 * hv;
-    let (v, c) = if uj <= all_v { ((uj / hv) as i64, 0) } else {
-        let c = (((uj - all_v) / (hc - hv)) as i64).min(mass);
+    let (pv, pc) = (FLESH_PARTS[VOLATILE] as i128, FLESH_PARTS[CHAR] as i128);
+    let (uj, all) = (uj.max(0) as i128, mass as i128);
+    let (v, c) = if uj * (pv + pc) <= all * (pv * hv + pc * hc) {
+        let v = uj * pv / (pv * hv + pc * hc);
+        (v as i64, ((uj - v * hv) / hc) as i64)
+    } else {
+        let c = (((uj - all * hv) / (hc - hv)) as i64).min(mass);
         (mass - c, c)
     };
     let rest = mass - v - c;
@@ -635,7 +642,7 @@ impl Fill {
     fn free(&self, sim: &Sim, c: [i64; 3]) -> bool {
         if !matches!(heat_route(sim, c), Some(Route::Cell(_))) || self.taken.contains(&c) || self.blocked.contains(&c) { return false }
         let cell = sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize);
-        if cell.substance != NONE || cell.water.0 != 0 || cell.solid_mass().0 != 0 { return false }
+        if cell.substance != NONE || cell.water.0 != 0 || cell.ice.0 != 0 || cell.solid_mass().0 != 0 { return false }
         let u = [c[0] as usize, c[1] as usize, c[2] as usize];
         if let Some(p) = &self.pieces { if p.contains(&u) || sim.bodies.reaches(u) { return false } }
         true
@@ -901,6 +908,9 @@ impl Bodies {
         let store = b.store;
         breath::breathe(&mut b, sim, &air);
         let breath_q = had - b.energy();
+        // It takes up no air any more: that comes back, and then its flesh
+        // takes its place (below).
+        crate::air::settle(&self.list, sim);
         // Its heat from here on, so that none is ever below nothing in the
         // body. (Fat it burnt after that breath is in its flesh already.)
         let mut heat = b.heat + b.store - store;

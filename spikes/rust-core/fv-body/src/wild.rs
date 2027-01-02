@@ -62,7 +62,7 @@
 //! - **Flight** is `fall::step`, unchanged: gravity's work booked exactly,
 //!   a wall stops the sideways motion (to heat).
 //! - **Landing**, as a fall's: the kinetic energy and the last part-tick of
-//!   gravity's work to heat (and `IMPACT_GROUND_PERMILLE` of it to the
+//!   gravity's work to heat (and what the ground took of it, `land`, to the
 //!   ground cells), harm only above `fall::SAFE_SPEED` (a 1 m arc lands at
 //!   ~4.4 m/s: none). The act ends `Pounced { hit, miss }`: `miss` is the
 //!   distance from the forefeet's point to the target, `hit` within

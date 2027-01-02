@@ -43,7 +43,7 @@
 //! The urea is matter in the soil cell, counted there as mineral (soil has no
 //! better place for it, and rot counts ammonium in that).
 //! [`crate::Bodies::wetted`] says how much there is. The caller takes those after
-//! each step and tells fv-rot, which breaks it down to ammonium and carbon
+//! each step and tells fv-rot, which breaks it down over some hours to ammonium and carbon
 //! dioxide (`fv_rot::Rot::add_urea`): the sandbox does. A caller that has no rot
 //! empties the list itself.
 //!
@@ -167,7 +167,7 @@ fn empty(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i12
     for at in crate::bleed::runs(sim, from, b.id) {
         if b.bladder == 0 { break }
         let c = sim.world.get(at[0] as usize, at[1] as usize, at[2] as usize);
-        let room = (c.water_capacity(&sim.world.subs).0 as i128 * crate::bleed::SOAK_TO as i128 / 1000) as i64 - c.water.0;
+        let room = (c.water_capacity(&sim.world.subs).0 as i128 * crate::bleed::SOAK_TO as i128 / 1000) as i64 - c.water.0 - c.ice.0;
         let m = b.bladder.min(room);
         if m <= 0 { continue }
         let u = (b.urea as i128 * m as i128 / b.bladder as i128) as i64;

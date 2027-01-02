@@ -46,7 +46,7 @@ use crate::body::*;
 use crate::units::*;
 use crate::{heat_route, Route};
 use fv_core::sim::Sim;
-use fv_core::substance::{Gas, CELL_VOLUME_ML, GAS_SPECIFIC_HEAT, LATENT_HEAT_VAPOUR};
+use fv_core::substance::{Gas, GAS_SPECIFIC_HEAT, LATENT_HEAT_VAPOUR};
 use fv_core::units::{celsius, Mass, Temperature};
 
 /// Air breathed for each volume of oxygen used. Stahl 1967 (J. Appl. Physiol.
@@ -101,11 +101,14 @@ pub fn sweat(b: &Body, uj: i64, t: Temperature, inside: i64) -> i64 {
 /// What `m` µg of vapour takes with it, µJ.
 fn heat(m: i64) -> i64 { (Mass(m) * GAS_SPECIFIC_HEAT[Gas::Vapour as usize] * EXHALED).0 + (Mass(m) * LATENT_HEAT_VAPOUR).0 }
 
+/// How much air cell `i` has room for, mL.
+fn room(sim: &Sim, i: usize) -> i64 { sim.world.cells[i].gas_volume_ml(&sim.world.subs).max(1) }
+
 /// The air cells round a body that can take gas, and the vapour in them, µg a
 /// litre.
 fn round(sim: &Sim, air: &[[i64; 3]]) -> (Vec<usize>, i64) {
     let cells: Vec<usize> = air.iter().filter_map(|&c| match heat_route(sim, c) { Some(Route::Cell(i)) => Some(i), _ => None }).collect();
-    let inside = cells.iter().map(|&i| sim.world.cells[i].gas[Gas::Vapour as usize].0).sum::<i64>() * 1_000 / (cells.len().max(1) as i64 * CELL_VOLUME_ML);
+    let inside = cells.iter().map(|&i| sim.world.cells[i].gas[Gas::Vapour as usize].0).sum::<i64>() * 1_000 / cells.iter().map(|&i| room(sim, i)).sum::<i64>().max(1);
     (cells, inside)
 }
 
@@ -159,14 +162,18 @@ fn evaporate(b: &mut Body, sim: &mut Sim, cells: &[usize], m: i64) -> i64 {
     b.frame -= m;
     b.heat += was - b.warm_q() - kinetic(b.mass(), b.vel);
     let uj = heat(m).min(((b.heat + b.store.max(0)) / Q_PER_UJ) as i64).max(0);
-    // Shared out evenly, the first a µg or µJ more.
-    let n = cells.len() as i64;
-    let share = |all: i64, k: usize| all / n + ((k as i64) < all % n) as i64;
+    // Shared out evenly through the air (by the room of each cell: those the
+    // body fills hold little, `air`), the first a µg or µJ more.
+    let rooms: Vec<i64> = cells.iter().map(|&i| room(sim, i)).collect();
+    let n: i128 = rooms.iter().map(|r| *r as i128).sum();
+    let part = |all: i64, k: usize| (all as i128 * rooms[k] as i128 / n) as i64;
+    let rest = |all: i64| all - (0..rooms.len()).map(|k| part(all, k)).sum::<i64>();
+    let (more, warmer) = (rest(m), rest(uj));
     for (k, &i) in cells.iter().enumerate() {
         sim.world.sleep.touch(i / fv_core::world::BRICK_CELLS);
         let c = &mut sim.world.cells[i];
-        c.gas[v].0 += share(m, k);
-        c.energy.0 += share(uj, k);
+        c.gas[v].0 += part(m, k) + ((k as i64) < more) as i64;
+        c.energy.0 += part(uj, k) + ((k as i64) < warmer) as i64;
     }
     if cells.is_empty() {
         sim.books.climate_gas[v] += m as i128;

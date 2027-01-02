@@ -224,7 +224,7 @@ pub(crate) fn lets_go(b: &mut Body, sim: &mut Sim, soaked: &mut i128, pours: &mu
     let (dung, ash) = (b.dung, (b.gut_ash as i128 * all as i128 / (all + b.waste[0] + b.waste[1]) as i128) as i64);
     for at in crate::bleed::runs(sim, b.pos, b.id) {
         let c = sim.world.get(at[0] as usize, at[1] as usize, at[2] as usize);
-        let room = (c.water_capacity(&sim.world.subs).0 as i128 * crate::bleed::SOAK_TO as i128 / 1000) as i64 - c.water.0;
+        let room = (c.water_capacity(&sim.world.subs).0 as i128 * crate::bleed::SOAK_TO as i128 / 1000) as i64 - c.water.0 - c.ice.0;
         // (Into soil too wet to take its water it goes dry.)
         let water = (all * MOIST / 1000).min(b.gut_water).min(room).max(0);
         let mass = dung[0] + dung[1] + ash + water;

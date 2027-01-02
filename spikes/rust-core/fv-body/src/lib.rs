@@ -12,8 +12,10 @@
 //! The sim never reads a pose: [`pose`] draws one from the body state, for
 //! the renderer only (`fv_draw::Figure`).
 
+pub mod air;
 pub mod bleed;
 pub mod body;
+pub mod bone;
 pub mod breath;
 pub mod collapse;
 pub mod climb;
@@ -26,6 +28,7 @@ pub mod food;
 pub mod graze;
 pub mod ground;
 pub mod joint;
+pub mod land;
 pub mod lying;
 pub mod pose;
 pub mod rest;
@@ -56,8 +59,9 @@ pub const HEAT_TAU: i64 = 30;
 /// The share of the shed heat that goes by conduction through the feet to
 /// the cells they stand on, 1/n (a few % at rest; DESIGN).
 pub const GROUND_SHARE: i64 = 20;
-/// The share of a landing's heat that goes into the ground under the body
-/// at once, ‰ (the rest is the body's: tissues, then the air).
+/// The least share of a landing's heat that goes into the ground under the body
+/// at once, ‰ (the rest is the body's: tissues, then the air) \[U\]. (By `land`'s sum rock takes next to none of a
+/// landing, and the legs nearly all. This is a stand-in for how fast that leaves them.)
 pub const IMPACT_GROUND_PERMILLE: i128 = 750;
 
 /// What a mind (or a test) asks a body to do.
@@ -135,6 +139,10 @@ pub struct Bodies {
     /// People see where they step only by what light there is, and trip in the dark
     /// (`sight`). Off unless asked for: their minds have to know to slow down.
     pub eyes: bool,
+    /// Living bodies push aside the air where they are (`air`). Off until the engine's flow leaves the air of a
+    /// closed room even when there is more or less of it than fits
+    /// (`fv-core/tests/sealed_room.rs`): a body makes it so, and it piles up in a corner.
+    pub airs: bool,
     /// Where urine has gone since the caller last took these: for fv-rot
     /// (`urine`).
     pub wetted: Vec<urine::Wetted>,
@@ -160,6 +168,9 @@ pub(crate) fn fresh_cells(sim: &mut Sim) {
     if let Some(h) = sim.cells_hook.as_mut() { h(&mut sim.world, &mut sim.light, fv_core::sim::Need::Cells) }
 }
 
+/// The most cells one body in the air feels for twigs in a tick ([`Bodies::feel_twigs`]); a fall at 60 m/s with a run beside it looks at some 200.
+const MOST_FELT: i64 = 20_000;
+
 impl Bodies {
     /// Everything about every body as one number, the same on any machine:
     /// from the live state itself (a derived `Hash`), not its saved bytes, so
@@ -183,11 +194,19 @@ impl Bodies {
     /// ever used. (With the state kept on a GPU, `Sim::sync` first.)
     pub fn place(&mut self, x: i64, y: i64, z: i64, build: Build, w: &fv_core::world::World) -> u64 {
         let id = self.next_id.max(1).max(self.list.iter().map(|b| b.id + 1).max().unwrap_or(1));
-        let sz = ground::support(w, x, y, z - 1, 0, z.max(0)).map(|s| s + 1).unwrap_or(z);
-        let mut b = Body::new(id, build, build.mass, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], build.store_uj());
-        if ground::solid(w, [x, y, sz - 1]) { walk::stand_feet(&mut b, w) } else { b.mode = Mode::Fall { from_z: b.pos[2] } }
+        let mut b = Body::new(id, build, build.mass, [x * CELL + CELL / 2, y * CELL + CELL / 2, z * CELL], build.store_uj());
+        let sz = ground::support_of(&b, w, x, y, z - 1, 0, z.max(0)).map(|s| s + 1).unwrap_or(z);
+        b.pos[2] = sz * CELL;
+        b.bone = bone::draw(w.seed, id);
+        if ground::blocks(&b, w, [x, y, sz - 1]) { walk::stand_feet(&mut b, w) } else { b.mode = Mode::Fall { from_z: b.pos[2] } }
         self.add(b);
         id
+    }
+
+    /// The landings made in the last step (`tick` is the world's now), by body: how hard each came down, on what
+    /// and how fast (`land`). For whoever makes sound of them, say.
+    pub fn landings(&self, tick: u64) -> impl Iterator<Item = (u64, &land::Landing)> {
+        self.list.iter().filter_map(move |b| b.landed.as_ref().filter(|l| l.tick == tick).map(|l| (b.id, l)))
     }
 
     /// Every body as the renderer draws it this frame (`frac` of the way to
@@ -221,6 +240,9 @@ impl Bodies {
         // alone is 12 months).
         let baby = |id: u64| self.list.iter().any(|b| b.id == id && matches!(b.build.who, Who::Woman { age: 0 } | Who::Man { age: 0 }));
         if matches!(act, Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Carry { .. }) && baby(id) { return Some(Outcome::Refused) }
+        // On a broken leg nobody gets up, or does what is done standing (`bone`). (In the air or on a wall it is as it was.)
+        let lame = self.list.iter().any(|b| b.id == id && !b.wounds.bears_weight() && !matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Joint(_)) && !wild::flying(b));
+        if lame { return Some(Outcome::Refused) }
         fresh_cells(sim);
         // Four feet (and birds) don't climb, hug or carry (yet).
         let quad = |id: u64| self.list.iter().any(|b| b.id == id && b.build.plan != Plan::Biped);
@@ -395,6 +417,7 @@ impl Bodies {
             return true;
         }
         self.let_go(id, &sim.world);
+        wounds::leave_off(&mut self.list[i], &mut self.pending);
         if !collapse::start(&mut self.list[i], &sim.world, sim.world.tick) { self.pending.push((id, Outcome::Collapsed)) }
         true
     }
@@ -423,21 +446,38 @@ impl Bodies {
     /// which cells come off under the weights it is given, mN a cell, limb by limb (fv-plants'
     /// `Flora::breaks`); it is asked only when somebody's weight is on wood, and as often as the
     /// engine looks at its joints, half way between (about 1.4 ms for a tree of 2,400 cells of
-    /// wood). For the caller to call every tick, before [`Self::write_loads`], where there are trees; without it wood
+    /// wood; eight times more in a tick in which somebody goes through one). For the caller to call every tick, before [`Self::write_loads`], where there are trees; without it wood
     /// bears whatever the engine's joints do. How many limbs broke.
     ///
+    /// Who is about to come down on wood, in the coming tick, does so with the whole force of the
+    /// landing (`land`), and is looked at every tick. What breaks under that stops nobody: the fall
+    /// goes on, slowed by what the legs and the branch took till it broke.
+    ///
     /// Gaps (27 Dec 2026, owner WO24): a runner can cross a thin branch between two looks, or be
-    /// off the ground at one; a branch doesn't bend first; one that somebody lands on
-    /// stops the fall before it breaks (a landing is weighed as standing is), so a long fall
-    /// through a crown is a string of short ones; a twig that fills less than a fifth of its cell
-    /// gives no footing whatever it bears, and leaves that fill more do (`ground::solid`);
+    /// off the ground at one; a branch doesn't bend first, so one that would sway down under a
+    /// landing breaks a little too soon (29 Dec); a plank (wood no tree answers for) feels a landing
+    /// when the engine next looks at its joints, up to half a second on, so it stops the fall first, and so does a
+    /// limb that has to wait for its bricks to be fine;
+    /// leaves in a crown that fill a fifth of their cell give footing (`ground::solid`);
     /// climbers don't yet choose their holds by what a branch bears; a save
     /// taken while a limb waits for its bricks to be fine doesn't keep that it waits.
     /// Small ones: who sits on a branch that goes, with ground under their soles, is told of a
     /// fall of nothing; an animal doesn't plant a lost forefoot again till it moves; a bedded one
     /// still weighs on cells that have gone. For WO25: the tree doesn't know that the limb is
     /// gone (as when one is cut or burns off), so in spring it may put a little wood where it was.
-    pub fn snap_branches(&mut self, sim: &mut Sim, breaks: impl FnOnce(&fv_core::world::World, &[([usize; 3], i64)]) -> Vec<Vec<[usize; 3]>>) -> usize {
+    pub fn snap_branches(&mut self, sim: &mut Sim, mut breaks: impl FnMut(&fv_core::world::World, &[([usize; 3], i64)]) -> Vec<Vec<[usize; 3]>>) -> usize {
+        let mut broke = 0;
+        // (Through one, somebody may come down on the next in the same tick.)
+        loop {
+            let (n, through) = self.snap_once(sim, &mut breaks);
+            broke += n;
+            if !through { return broke }
+        }
+    }
+
+    /// One look of [`Self::snap_branches`]: how many limbs broke, and whether somebody goes through one.
+    #[allow(clippy::type_complexity)]
+    fn snap_once(&mut self, sim: &mut Sim, breaks: &mut dyn FnMut(&fv_core::world::World, &[([usize; 3], i64)]) -> Vec<Vec<[usize; 3]>>) -> (usize, bool) {
         fn on_wood(w: &fv_core::world::World, all: &[([i64; 3], i64)]) -> Vec<([usize; 3], i64)> {
             let mut sum = std::collections::BTreeMap::new();
             for (c, f) in all.iter().filter(|(c, f)| *f > 0 && w.inside(c[0], c[1], c[2])) {
@@ -447,12 +487,24 @@ impl Bodies {
             sum.into_iter().map(|(c, f)| (c, (f + 999) / 1000)).collect()
         }
         let every = sim.structure_every.max(1);
-        if (sim.world.tick + every / 2) % every != 0 { return 0 }
-        let all = loads(&self.list, &sim.world);
-        if on_wood(&sim.world, &all).is_empty() { return 0 }
+        // Who comes down on wood in the coming tick does so with all the force of it.
+        let mut hits = Vec::new();
+        if self.list.iter().any(|b| matches!(b.mode, Mode::Fall { .. }) || wild::flying(b)) {
+            fresh_cells(sim);
+            hits = self.list.iter().enumerate().filter_map(|(i, b)| land::next(b, &sim.world).map(|l| (i, l))).filter(|(_, l)| !on_wood(&sim.world, &[(l.cell, l.force)]).is_empty()).collect();
+        }
+        if hits.is_empty() && (sim.world.tick + every / 2) % every != 0 { return (0, false) }
+        // (Who landed on one just now still weighs what it hit with, should the limb have had to wait: below.)
+        let standing = self.pressing(&sim.world);
+        // (Those of `hits` that `who` says, with `part` in 128 of their force.)
+        let with = |who: &dyn Fn(&[i64; 3]) -> bool, part: i64| -> Vec<([i64; 3], i64)> {
+            standing.iter().copied().chain(hits.iter().map(|(_, l)| (l.cell, if who(&l.cell) { (l.force as i128 * part as i128 / 128) as i64 } else { l.force }))).collect()
+        };
+        let all = with(&|_| false, 0);
+        if on_wood(&sim.world, &all).is_empty() { return (0, false) }
         fresh_cells(sim);
         let on = on_wood(&sim.world, &all);
-        if on.is_empty() { return 0 }
+        if on.is_empty() { return (0, false) }
         let mut limbs = breaks(&sim.world, &on);
         // (Each cell comes off once, whichever of two trees grown together it is counted to.)
         let mut once = std::collections::BTreeSet::new();
@@ -467,7 +519,23 @@ impl Bodies {
                 soon.is_empty()
             });
         }
-        if limbs.is_empty() { return 0 }
+        if limbs.is_empty() { return (0, false) }
+        // Who comes down on one that breaks goes through it, slowed by what it took. The force it held is found by
+        // halves, for all who hit it together, to a 128th of theirs.
+        let mut through = Vec::new();
+        for limb in &limbs {
+            let of: std::collections::BTreeSet<[i64; 3]> = hits.iter().map(|h| h.1.cell).filter(|c| limb.contains(&c.map(|v| v as usize))).collect();
+            if of.is_empty() { continue }
+            let (mut held, mut broken) = (0, 128);
+            while broken - held > 1 {
+                let part = (held + broken) / 2;
+                let off = breaks(&sim.world, &on_wood(&sim.world, &with(&|c| of.contains(c), part)));
+                if off.iter().flatten().any(|c| of.contains(&c.map(|v| v as i64))) { broken = part } else { held = part }
+            }
+            through.extend(hits.iter().filter(|h| of.contains(&h.1.cell)).map(|&(i, l)| (i, l, (l.force as i128 * held as i128 / 128) as i64)));
+        }
+        let falls_on = !through.is_empty();
+        for (i, l, held) in through { land::through(&mut self.list[i], &sim.world, &l, held) }
         // It lets go of what it grew from, and of anything it was joined to.
         let gone: std::collections::BTreeSet<[usize; 3]> = limbs.iter().flatten().copied().collect();
         for c in &gone {
@@ -490,13 +558,99 @@ impl Bodies {
             let c = b.feet_cell();
             let mut lost = gone([c[0], c[1], c[2] - 1]);
             for f in b.feet.iter_mut().chain(b.fore.iter_mut()) { if f.as_ref().is_some_and(|p| gone(p.cell)) { *f = None; lost = true } }
-            if lost && matches!(b.mode, Mode::Walk { .. }) && !supported(b, &sim.world) {
+            // (Its other foot may be on a twig, which is felt for again before the step.)
+            if lost && matches!(b.mode, Mode::Walk { .. }) && !supported(b, &sim.world) && !b.plants().any(|p| ground::wood(&sim.world, p.cell)) {
                 b.lift_feet();
                 b.turn = 0;
                 b.mode = Mode::Fall { from_z: b.pos[2] };
             }
         }
-        limbs.len()
+        (limbs.len(), falls_on)
+    }
+
+    /// Everybody about to tread, land or perch on wood in the coming tick feels whether it bears them. `bears` says what weight each cell
+    /// it is given holds, mN (fv-plants' `Flora::bears`), or `None` where no living tree has wood. So a thin twig carries
+    /// a tit, even one that hardly fills its cell, and isn't footing for a man, however much of a cell it fills. For the caller to
+    /// call before every [`Self::step`] where there are trees; without it wood is footing by how much of its cell it fills, as anything
+    /// else ([`ground::solid`]). It is asked only when there is wood in the way.
+    ///
+    /// Who walks needs it to bear their weight; who comes down on it, the force of that (`land`). Of a twig a foot is on already it is
+    /// only asked whether it still is a living tree's ([`Self::snap_branches`] sees to the weight): dead wood that burns or rots away
+    /// under somebody holds them no longer than anything else would. Gap: a foot put down a step ahead isn't felt for.
+    pub fn feel_twigs(&mut self, sim: &mut Sim, mut bears: impl FnMut(&fv_core::world::World, &[[usize; 3]]) -> Vec<Option<i64>>) {
+        fresh_cells(sim);
+        let w = &sim.world;
+        // (All of them asked at once, as each time goes through the trees.) Whose, where, and what it has to bear, mN.
+        let mut asked: Vec<(usize, [i64; 3], i128)> = Vec::new();
+        for (who, b) in self.list.iter().enumerate() {
+            let (here, v) = (b.pos, b.vel);
+            let at = b.feet_cell();
+            let bird = b.build.wing().is_some();
+            let mut cells: Vec<[i64; 3]> = Vec::new();
+            let air = matches!(b.mode, Mode::Fall { .. }) || wild::flying(b);
+            if air {
+                // (All it may pass through, whichever way it turns.)
+                let r = if bird { 1 } else { 0 };
+                let to = cell_of([here[0] + v[0], here[1] + v[1], here[2] + v[2] - G]);
+                let (lo, hi) = ([at[0].min(to[0]) - r, at[1].min(to[1]) - r, at[2].min(to[2]) - 1], [at[0].max(to[0]) + r, at[1].max(to[1]) + r, at[2]]);
+                let long = (0..3).map(|k| (to[k] - at[k]).abs()).max().unwrap();
+                if (0..3).map(|k| (hi[k] - lo[k] + 1).max(0)).product::<i64>() <= MOST_FELT {
+                    for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] { cells.push([x, y, z]) } } }
+                } else {
+                    // (Faster than anybody falls or flies, which only a save can say: straight along its way, so it takes no longer.)
+                    for s in 0..=long { let c: [i64; 3] = core::array::from_fn(|k| at[k] + (to[k] - at[k]) * s / long); cells.push([c[0], c[1], c[2] - 1]); cells.push(c); }
+                    cells.sort_unstable();
+                    cells.dedup();
+                }
+                // (What fills its cell stops the fall, and breaks if it must: `snap_branches`.)
+                cells.retain(|c| ground::wood(w, *c) && !ground::solid(w, *c));
+            } else if let Mode::Walk { .. } = b.mode {
+                let cols: Vec<[i64; 2]> = if bird { (0..9).map(|k| [at[0] - 1 + k % 3, at[1] - 1 + k / 3]).collect() } else {
+                    let g = walk::grip(b);
+                    let [x, y] = [0, 1].map(|k| (here[k] + v[k].min(0) - g).div_euclid(CELL)..=(here[k] + v[k].max(0) + g).div_euclid(CELL));
+                    y.flat_map(|y| x.clone().map(move |x| [x, y])).filter(|c| *c != [at[0], at[1]]).collect()
+                };
+                for c in cols { for z in at[2] - 1 - b.build.down_rows()..at[2] + b.build.up_rows() { cells.push([c[0], c[1], z]) } }
+                cells.retain(|c| ground::wood(w, *c) && !ground::blocks(b, w, [c[0], c[1], c[2] + 1]));
+            }
+            let speed = isqrt(v.iter().map(|&q| q as i128 * q as i128).sum()) as i64 + G;
+            let on = |c: [i64; 3]| ground::wood(w, c) && !ground::solid(w, c);
+            let mut under: Vec<[i64; 3]> = b.plants().map(|p| p.cell).filter(|c| on(*c)).collect();
+            under.dedup();
+            cells.retain(|c| !under.contains(c));
+            asked.extend(under.into_iter().map(|c| (who, c, 0)));
+            asked.extend(cells.into_iter().map(|c| (who, c, if air { land::weigh(b, w, c, speed).force } else { b.weight_un() as i128 / 1000 })));
+        }
+        if asked.is_empty() { return }
+        let ask: Vec<[usize; 3]> = asked.iter().map(|a| a.1.map(|v| v as usize)).collect();
+        let bears = bears(w, &ask);
+        for ((who, c, need), mn) in asked.into_iter().zip(bears) { if let Some(mn) = mn { self.list[who].twigs.push((c, mn as i128 >= need)) } }
+    }
+
+    /// The bodies' weight on the cells under them ([`loads`]), and with the force of it whoever has just landed
+    /// ([`land::Landing::until`]): each peak lasts a moment, so of landings on one cell in different ticks only the
+    /// hardest tick's counts.
+    fn pressing(&self, world: &fv_core::world::World) -> Vec<([i64; 3], i64)> {
+        let mut ticks = std::collections::BTreeMap::new();
+        let mut parts = Vec::new();
+        for (b, l) in self.list.iter().filter_map(|b| b.landed.as_ref().filter(|l| (l.tick..l.until).contains(&world.tick) && !l.wall).map(|l| (b, l))) {
+            // (Half of it on each sole, where there is ground under both.)
+            let f = (l.force - b.weight_un()).max(0);
+            let at = |s: i64| [b.pos[0] - b.facing[1] * s * 100, b.pos[1] + b.facing[0] * s * 100];
+            let feet: Vec<Plant> = [1, -1].into_iter().map(at).map(|a| Plant { cell: [a[0].div_euclid(CELL), a[1].div_euclid(CELL), l.cell[2]], at: [a[0], a[1], b.pos[2]] })
+                .filter(|p| b.build.plan == Plan::Biped && ground::firm(world, p.cell) && !ground::firm(world, [p.cell[0], p.cell[1], p.cell[2] + 1])).collect();
+            match &feet[..] {
+                [] => parts.push((l.cell, f)),
+                [p] => sole(b, world, p, f, &mut parts),
+                [p, q, ..] => { sole(b, world, p, f - f / 2, &mut parts); sole(b, world, q, f / 2, &mut parts) }
+            }
+            for (c, f) in parts.drain(..) { *ticks.entry((c, l.tick)).or_insert(0i64) += f }
+        }
+        let mut hard = std::collections::BTreeMap::new();
+        for ((c, _), f) in ticks { let most = hard.entry(c).or_insert(0); *most = f.max(*most) }
+        let mut all = loads(&self.list, world);
+        all.extend(hard);
+        all
     }
 
     /// Writes the bodies' weight on the cells under them into
@@ -505,15 +659,17 @@ impl Bodies {
     /// checkpoint, with its bodies, writes the same). Call it before
     /// **every** `Sim::step`: the step clears the map after its structure
     /// check, and the check runs only every `Sim::structure_every` ticks,
-    /// on that tick's loads (not the peak since the last check). Cells
+    /// on that tick's loads. A landing's force is over in less than a tick, so it is written
+    /// for as many ticks as there are between two checks: one sees it ([`land::Landing::until`]). Cells
     /// outside the box or in bricks not resident are left out.
     pub fn write_loads(&self, world: &mut fv_core::world::World) {
         let (nx, ny, nz) = (world.nx as i64, world.ny as i64, world.nz as i64);
-        let map: std::collections::BTreeMap<[usize; 3], i64> = loads(&self.list, world).into_iter()
-            .filter(|(c, f)| *f != 0 && c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < nx && c[1] < ny && c[2] < nz)
-            .map(|(c, f)| ([c[0] as usize, c[1] as usize, c[2] as usize], f))
-            .filter(|(c, _)| world.try_idx(c[0], c[1], c[2]).is_some())
-            .collect();
+        let mut map = std::collections::BTreeMap::new();
+        for (c, f) in self.pressing(world) {
+            if f == 0 || c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] >= nx || c[1] >= ny || c[2] >= nz { continue }
+            let c = c.map(|v| v as usize);
+            if world.try_idx(c[0], c[1], c[2]).is_some() { *map.entry(c).or_insert(0) += f }
+        }
         world.body_loads = map;
     }
 
@@ -541,6 +697,7 @@ impl Bodies {
                 (b.seen, b.stumbles) = (Default::default(), 0);
             }
             b.stumbles = sight::stumbling(b);
+            if b.landed.is_some_and(|l| !(l.tick..l.until).contains(&tick)) { b.landed = None }
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).
@@ -557,7 +714,8 @@ impl Bodies {
                 Mode::Lie { ticks } => {
                     if !supported(b, &sim.world) { b.mode = Mode::Fall { from_z: b.pos[2] }; None }
                     // (Too weak to: `wounds`.)
-                    else if b.faint != wounds::Faint::No { None }
+                    // (Or with a leg that doesn't bear it.)
+                    else if b.faint != wounds::Faint::No || !b.wounds.bears_weight() { None }
                     // (Its mind hasn't chosen to: `Body::can_rise`.)
                     else if ticks == 0 && b.rise == Rise::Chosen { None }
                     else if ticks == 0 { if b.rise == Rise::Asked { b.rise = Rise::Chosen } walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
@@ -612,7 +770,7 @@ impl Bodies {
                     wounds::Faint::Down => Outcome::Down,
                     // (It tripped: `sight`.)
                     wounds::Faint::No => {
-                        match b.rise { Rise::ByItself => now.push((b.id, Act::Stand)), Rise::Asked => b.rise = Rise::Chosen, Rise::Chosen => {} }
+                        match b.rise { Rise::ByItself if !b.wounds.bears_weight() => {} Rise::ByItself => now.push((b.id, Act::Stand)), Rise::Asked => b.rise = Rise::Chosen, Rise::Chosen => {} }
                         Outcome::Fell { drop: 0, speed: 0, harm: 0 }
                     }
                 }),
@@ -635,7 +793,22 @@ impl Bodies {
                 }
                 _ => o,
             };
-            if matches!(o, Some(Outcome::Fell { .. } | Outcome::Pounced { .. } | Outcome::Landed { .. })) { give_impact(b, sim, b.heat - heat0) }
+            // A landing's heat goes into the cells under the body at once, all that the ground took of it (`land`) and
+            // never less than `IMPACT_GROUND_PERMILLE`; the rest leaves with the body's own (`give_heat`). (Its force
+            // stays on the ground till the engine has looked at its joints once.)
+            if let Some(l) = b.landed.as_mut().filter(|l| l.tick == tick) {
+                l.until = tick + sim.structure_every.clamp(1, land::KEPT);
+                let q = (b.heat - heat0).max(0);
+                l.ground = l.ground.min((q / Q_PER_UJ) as i64);
+                let uj = l.ground.max((q * IMPACT_GROUND_PERMILLE / 1000 / Q_PER_UJ) as i64);
+                let cells = ground_cells(b, sim);
+                spread(b, sim, &cells, uj);
+            }
+            // What the water it falls through took of its motion is heat in that water.
+            else if matches!(b.mode, Mode::Fall { .. }) && b.heat > heat0 {
+                let c = b.feet_cell();
+                if fall::wet(b, &sim.world) > CELL && heat_route(sim, c).is_some() { spread(b, sim, &[c], ((b.heat - heat0) / Q_PER_UJ) as i64) }
+            }
             if let Some(o) = o { out.push((b.id, o)) }
             // It has braked (or come up against something): now what it was told.
             if b.next.is_some() {
@@ -659,6 +832,9 @@ impl Bodies {
         for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
         out.sort_by_key(|o| o.0);
         self.loads = loads(&self.list, &sim.world);
+        for b in self.list.iter_mut() { b.twigs.clear() }
+        // All are where they are: the air makes way for them (`air`; switched off, it comes back).
+        air::settle(if self.airs { &self.list } else { &[] }, sim);
         out
     }
 }
@@ -679,16 +855,25 @@ fn basal(b: &mut Body) {
 }
 
 /// Whether the body has something under it: the cell under its soles, or
-/// a planted foot's cell, holds matter to stand on.
+/// a planted foot's cell, holds matter to stand on, or a twig it was found to stand on.
 pub fn supported(b: &Body, w: &fv_core::world::World) -> bool {
     let c = b.feet_cell();
-    ground::solid(w, [c[0], c[1], c[2] - 1]) || b.plants().any(|f| ground::solid(w, f.cell))
+    ground::solid(w, [c[0], c[1], c[2] - 1]) || b.plants().any(|f| ground::solid(w, f.cell) || b.twigs.iter().any(|t| t.0 == f.cell && t.1))
 }
 
 /// A standing body whose footing has gone (burnt, broken, fallen away)
 /// falls.
 fn support_check(b: &mut Body, w: &fv_core::world::World) -> Option<Outcome> {
-    if supported(b, w) { return None }
+    if supported(b, w) {
+        // On nothing but the tips of the grass (as a world saved before 29 Dec 2026 may have it), it lets itself down
+        // to the ground that grows on.
+        let c = b.feet_cell();
+        let tips = [c[0], c[1], c[2] - 1];
+        if b.build.wing().is_none() && ground::rooted(w, tips) && !b.plants().any(|f| ground::holds(b, w, f.cell)) {
+            if let Some(z) = ground::bed(w, c[0], c[1], tips[2], 0) { b.lift(ground::top_um(z) - b.pos[2]); walk::stand_feet(b, w) }
+        }
+        return None
+    }
     b.lift_feet();
     b.mode = Mode::Fall { from_z: b.pos[2] };
     None
@@ -829,10 +1014,18 @@ fn open_air(sim: &Sim, a: [i64; 3]) -> bool {
 /// Give `uj` µJ out over `cells`, evenly to the µJ (the first cells take
 /// the remainder, one each), booked as the body's `given`.
 fn spread(b: &mut Body, sim: &mut Sim, cells: &[[i64; 3]], uj: i64) {
+    let each = vec![1; cells.len()];
+    spread_by(b, sim, cells, &each, uj)
+}
+
+/// [`spread`] by how much each cell counts for (`by`, all over 0).
+fn spread_by(b: &mut Body, sim: &mut Sim, cells: &[[i64; 3]], by: &[i64], uj: i64) {
     if cells.is_empty() || uj <= 0 { return }
-    let n = cells.len() as i64;
+    let all: i128 = by.iter().map(|v| *v as i128).sum();
+    let part = |k: usize| (uj as i128 * by[k] as i128 / all) as i64;
+    let rest = uj - (0..cells.len()).map(part).sum::<i64>();
     for (k, &c) in cells.iter().enumerate() {
-        let e = uj / n + if (k as i64) < uj % n { 1 } else { 0 };
+        let e = part(k) + if (k as i64) < rest { 1 } else { 0 };
         if e > 0 { heat_cell(sim, c, e) }
     }
     b.heat -= q_of_uj(uj);
@@ -842,7 +1035,8 @@ fn spread(b: &mut Body, sim: &mut Sim, cells: &[[i64; 3]], uj: i64) {
 /// The body's heat to the world, at the rate [`HEAT_UJ_BASE`] and
 /// [`HEAT_TAU`] set (whole µJ; the rest stays in the body): a [`GROUND_SHARE`] through the feet
 /// into the cells under them, the rest into the air around it, from feet
-/// to head, spread evenly. No cell to take it: the body keeps it.
+/// to head, spread evenly through it (by each cell's room for air: those the
+/// body itself fills hold little, `air`). No cell to take it: the body keeps it.
 /// With `dries`, a person sweats off what of it can't leave dry (`water`).
 fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]], dries: bool) {
     let held = (b.heat / Q_PER_UJ) as i64;
@@ -852,17 +1046,8 @@ fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]], dries: bool) {
     let to_ground = if ground.is_empty() { 0 } else if air.is_empty() { uj } else { uj / GROUND_SHARE };
     spread(b, sim, &ground, to_ground);
     let to_air = if dries { water::sweats(b, sim, uj - to_ground, air) } else { uj - to_ground };
-    spread(b, sim, air, to_air.min((b.heat / Q_PER_UJ) as i64));
-}
-
-/// A landing's heat (`q`, made this tick): [`IMPACT_GROUND_PERMILLE`] of it
-/// into the ground under the body at once (whole µJ), the rest stays in
-/// the body and leaves through [`give_heat`].
-fn give_impact(b: &mut Body, sim: &mut Sim, q: i128) {
-    if q <= 0 { return }
-    let uj = (q * IMPACT_GROUND_PERMILLE / 1000 / Q_PER_UJ) as i64;
-    let cells = ground_cells(b, sim);
-    spread(b, sim, &cells, uj);
+    let rooms: Vec<i64> = air.iter().map(|a| sim.world.get(a[0] as usize, a[1] as usize, a[2] as usize).gas_volume_ml(&sim.world.subs).max(1)).collect();
+    spread_by(b, sim, air, &rooms, to_air.min((b.heat / Q_PER_UJ) as i64));
 }
 
 /// Each body's weight on the cells under its feet, µN, summed per cell
@@ -892,7 +1077,8 @@ fn give_impact(b: &mut Body, sim: &mut Sim, q: i128) {
 ///   or lying (`rest`): over the cells under its knees, shins, feet,
 ///   buttocks, back or head by their shares, each over a patch 10 cm across
 ///   whatever the cells' size, to the µN. So does one who has fallen.
-///   (Known gap: a foot still presses on one cell.)
+/// - **A person's foot** presses on the cells its sole covers ([`sole`]); an animal's or a bird's, smaller than a cell,
+///   on the one it is on.
 /// - Falling, carried and leaping bodies book nothing; a climber books its holds
 ///   (`climb::loads`).
 ///
@@ -929,7 +1115,7 @@ pub fn loads(list: &[Body], world: &fv_core::world::World) -> Vec<([i64; 3], i64
             let total: i64 = feet.iter().map(|f| f.1).sum();
             let parts: Vec<i64> = feet.iter().map(|f| (w as i128 * f.1 as i128 / total as i128) as i64).collect();
             let rem = w - parts.iter().sum::<i64>();
-            for (k, (f, p)) in feet.iter().zip(&parts).enumerate() { v.push((f.0.cell, p + if (k as i64) < rem { 1 } else { 0 })) }
+            for (k, (f, p)) in feet.iter().zip(&parts).enumerate() { sole(b, world, &f.0, p + if (k as i64) < rem { 1 } else { 0 }, &mut v) }
             continue;
         }
         let mut force = [0i64; 4];
@@ -939,13 +1125,48 @@ pub fn loads(list: &[Body], world: &fv_core::world::World) -> Vec<([i64; 3], i64
         for k in 0..4 {
             if c.plants[k].is_some() && force[k] > 0 && best.is_none_or(|j| force[k] > force[j]) { best = Some(k) }
         }
-        for k in 0..4 { if let (Some(p), true) = (c.plants[k], force[k] > 0) { v.push((p.cell, force[k] + if best == Some(k) { lost } else { 0 })) } }
+        for k in 0..4 { if let (Some(p), true) = (c.plants[k], force[k] > 0) { sole(b, world, &p, force[k] + if best == Some(k) { lost } else { 0 }, &mut v) } }
         if best.is_none() && lost > 0 { v.push((under, lost)) }
     }
     v.sort();
     let mut out: Vec<([i64; 3], i64)> = Vec::new();
     for (c, f) in v { match out.last_mut() { Some(l) if l.0 == c => l.1 += f, _ => out.push((c, f)) } }
     out
+}
+
+/// `f` µN of a foot planted at `p`: over the cells its sole covers, by how much of it is on each. A person's sole is a
+/// box [`land::FOOT`] of their stature, lying the way they face, its middle on the plant \[approx\]; what of it is over
+/// an edge or against a step bears nothing. To the µN, the remainder on the plant's own cell.
+pub fn sole(b: &Body, w: &fv_core::world::World, p: &Plant, f: i64, out: &mut Vec<([i64; 3], i64)>) {
+    if b.build.plan != Plan::Biped { out.push((p.cell, f)); return }
+    let on = sole_cells(b, w, p);
+    let all: i64 = on.iter().map(|c| c.1).sum();
+    let mut left = f;
+    for &(c, n) in &on[1..] {
+        let part = (f as i128 * n as i128 / all as i128) as i64;
+        left -= part;
+        if part > 0 { out.push((c, part)) }
+    }
+    out.push((p.cell, left));
+}
+
+/// The cells a person's sole planted at `p` presses on, each with how much of it, by points half a cell apart at most: the
+/// plant's own first.
+pub fn sole_cells(b: &Body, w: &fv_core::world::World, p: &Plant) -> Vec<([i64; 3], i64)> {
+    let [long, wide] = land::FOOT.map(|v| b.build.height * v / 1000);
+    let points = |len: i64| (len / (CELL / 2) + 1).max(2);
+    let (nl, nw) = (points(long), points(wide));
+    let f = b.facing;
+    let mut on: Vec<([i64; 3], i64)> = Vec::with_capacity(8);
+    on.push((p.cell, 1));
+    for i in 0..nl { let a = long * (2 * i + 1 - nl) / (2 * nl); for j in 0..nw {
+        let s = wide * (2 * j + 1 - nw) / (2 * nw);
+        let c = [(p.at[0] + (f[0] * a - f[1] * s) / 1000).div_euclid(CELL), (p.at[1] + (f[1] * a + f[0] * s) / 1000).div_euclid(CELL), p.cell[2]];
+        match on.iter_mut().find(|o| o.0 == c) { Some(o) => o.1 += 1, None => on.push((c, 1)) }
+    } }
+    let own = on[0];
+    on.retain(|&(c, _)| c == own.0 || ground::firm(w, c) && !ground::firm(w, [c[0], c[1], c[2] + 1]));
+    on
 }
 
 /// The point tier's load (locomotion-body-plans.md §5.3 step 4): a body's

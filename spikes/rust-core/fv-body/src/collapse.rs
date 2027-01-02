@@ -31,6 +31,8 @@
 //! down (`rest`), gravity's work on its centre of mass is booked as it comes
 //! down, and is its heat at once ([`com`]).
 //!
+//! Grass and other soft plants on firm ground are no obstacle to it (`ground::firm`).
+//!
 //! Known gaps: the arms are drawn, not simulated; animals and birds still
 //! die where they stand (`Collapsed` comes at once); a bone (not its ends)
 //! can cross a corner, and one caught on it stretches for a moment; the fall itself adds no harm (they are dying).
@@ -172,7 +174,7 @@ fn moved(w: &World, a: [i64; 3], b: [i64; 3], r: i64) -> ([i64; 3], bool) {
             let hit = (c[k].min(e[k])..=c[k].max(e[k])).any(|n| (row(to[2] - r + 1)..=c[2]).any(|z| {
                 let mut at = [c[0], c[1], z];
                 at[k] = n;
-                ground::solid(w, at)
+                ground::firm(w, at)
             }));
             if hit { continue }
             p = to;
@@ -181,12 +183,12 @@ fn moved(w: &World, a: [i64; 3], b: [i64; 3], r: i64) -> ([i64; 3], bool) {
         let to = p[2] + q[2];
         if q[2] < 0 {
             // The highest thing below its middle.
-            match (row(to - r)..c[2]).rev().find(|&z| ground::solid(w, [c[0], c[1], z])) {
+            match (row(to - r)..c[2]).rev().find(|&z| ground::firm(w, [c[0], c[1], z])) {
                 // (Never up: what is above its flesh it is already beside.)
                 Some(z) => { p[2] = (ground::top_um(z) + r).min(p[2]); down = true }
                 None => p[2] = to,
             }
-        } else if q[2] > 0 && !(c[2] + 1..=row(to + r)).any(|z| ground::solid(w, [c[0], c[1], z])) { p[2] = to }
+        } else if q[2] > 0 && !(c[2] + 1..=row(to + r)).any(|z| ground::firm(w, [c[0], c[1], z])) { p[2] = to }
     }
     (p, down)
 }
