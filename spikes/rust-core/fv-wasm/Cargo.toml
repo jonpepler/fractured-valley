@@ -18,25 +18,26 @@ threads = ["fv-core/parallel", "dep:wasm-bindgen-rayon"]
 phase-timing = ["fv-core/phase-timing"]
 # People (WO24's fv-body) the sandbox can place and send walking. The
 # browser builds turn it on; nothing changes until one is placed.
-bodies = ["dep:fv-body", "dep:fv-speech", "fv-sound?/bodies"]
+bodies = ["fv-game/bodies", "dep:fv-body", "dep:fv-speech", "fv-sound?/bodies"]
 # Rot and mould (WO22's fv-rot): off until the first skip ahead in time,
 # then dead matter rots every tick. The browser builds turn it on.
-rot = ["dep:fv-rot"]
+rot = ["fv-game/rot", "dep:fv-rot"]
 # Plants (WO25's fv-plants): trees placed by hand, and the grass and trees
 # grown on the slow clock by "skip a season". The browser builds turn it on.
-plants = ["dep:fv-plants"]
+plants = ["fv-game/plants", "dep:fv-plants"]
 # Sound events read off the world and what one listener hears (fv-sound): an
 # early test. Off until the page turns it on; nothing is worked out before.
 # The browser builds have it.
 sound = ["dep:fv-sound"]
 # Animals living by their own minds (WO35's fv-lives) in bodies of the same
 # sandbox. Off unless asked for, and nothing changes until one is placed.
-lives = ["bodies", "dep:fv-lives"]
+lives = ["bodies", "fv-game/lives", "dep:fv-lives"]
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
 # What living things look like, for the screen (plain data, no dependencies).
 fv-draw = { path = "../fv-draw" }
+fv-game = { path = "../fv-game" }
 fv-body = { path = "../fv-body", optional = true }
 fv-lives = { path = "../fv-lives", optional = true }
 fv-rot = { path = "../fv-rot", optional = true }

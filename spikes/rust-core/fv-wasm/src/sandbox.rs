@@ -13,6 +13,7 @@ use fv_core::substance::*;
 use fv_core::units::*;
 use fv_core::view::{View, Viewer, AIR, SOLID};
 use fv_core::world::{World, BRICK_CELLS};
+use fv_game::Game;
 use wasm_bindgen::prelude::*;
 
 /// The sandbox's own part of a save, in the checkpoint's extension slot.
@@ -258,19 +259,13 @@ pub(crate) const PHASE_NAMES: [&str; PHASES] = ["diffuse", "flow", "advect", "re
 
 #[wasm_bindgen]
 pub struct Sandbox {
-    pub(crate) sim: Sim,
+    /// The world and everything living in it. The rest here is the page's: what it shows and hears.
+    pub(crate) game: Game,
     viewer: Viewer,
-    /// The next sequence number for a command on tick `seq_tick`.
-    seq: u32,
-    seq_tick: u64,
     /// The phase clock when the last `step` began, and the last step's means.
     phase_ms: [f64; PHASES],
-    pub(crate) edits: u64,
-    /// The generated valley's state, for that scene.
+    /// How the generated valley is drawn, if it is one.
     valley: Option<Box<crate::valley::Valley>>,
-    /// What the valley was made from (metres, seed, dryness), to make it
-    /// again for a saved world (its drawing is rebuilt from the world).
-    valley_args: Option<(u32, u64, i64)>,
     /// This page's build id ([`Sandbox::set_build`]), written into saves.
     build: Option<[u8; 32]>,
     /// The build id the save this world was loaded from holds, if any.
@@ -282,43 +277,10 @@ pub struct Sandbox {
     foliage_sent: Option<(Vec<fv_draw::Leafy>, Vec<fv_draw::Twig>)>,
     /// The last costly part of [`Sandbox::stats_every`] (JSON fields).
     books_cache: Option<String>,
-    /// People (WO24), once one is placed; stepped after every tick.
-    #[cfg(feature = "bodies")]
-    bodies: Option<fv_body::Bodies>,
-    /// Minds living in some of those bodies (WO35), while there are any;
-    /// stepped at the end of every tick.
-    #[cfg(feature = "lives")]
-    lives: Option<fv_lives::Lives>,
     /// Blends each body's picture from act to act, so none jumps (an animal
     /// gets up rump first, slack arms trail). View only: not saved.
     #[cfg(feature = "bodies")]
     smoother: fv_body::pose::Smoother,
-    /// The person placed last: the one "walk here" sends.
-    #[cfg(feature = "bodies")]
-    last_body: Option<u64>,
-    /// In the valley, people whose deaths wait for the ground under them
-    /// to be refined to 10 cm (`body_dies`), and the ticks each has waited.
-    #[cfg(all(feature = "bodies", feature = "rot"))]
-    dying: Vec<(u64, u32)>,
-    /// Rot and mould (WO22), from the first skip ahead; stepped after every
-    /// tick. With the edit count it last took in new dead matter at.
-    #[cfg(feature = "rot")]
-    pub(crate) rot: Option<(fv_rot::Rot, u64)>,
-    /// In the valley, cells a tool's edit wrote (and the cell under each),
-    /// for rot to take once their brick is at 10 cm and the edit has landed
-    /// (a scan of the whole valley per edit would cost a quarter second).
-    #[cfg(feature = "rot")]
-    rot_edits: Vec<[usize; 3]>,
-    /// Plants (WO25), from the first tree planted or day grown.
-    #[cfg(feature = "plants")]
-    pub(crate) flora: Option<fv_plants::flora::Flora>,
-    /// The edit count the flora's columns were last fitted to.
-    #[cfg(feature = "plants")]
-    flora_edits: u64,
-    /// In the valley, plantings waiting for their ground to be refined
-    /// (cell x, y, species, ticks waited): tried again after each tick.
-    #[cfg(feature = "plants")]
-    planting: Vec<(usize, usize, u8, u32)>,
     /// The plants' looks for drawing (`fv_plants::foliage::looks`), made
     /// again only when the plants grow or one is planted: a valley's list
     /// is 100 k cells and 25 ms to make.
@@ -327,16 +289,9 @@ pub struct Sandbox {
     /// The living trees' branches and twigs, made with it.
     #[cfg(feature = "plants")]
     twigs: Vec<fv_draw::Twig>,
-    /// The live soil matter last handed to rot (roots, reserves, seeds),
-    /// by cell: rot leaves it alone.
-    #[cfg(all(feature = "plants", feature = "rot"))]
-    live_last: std::collections::BTreeMap<[usize; 3], i64>,
-    /// The next day of the plants' calendar whose weather rot hasn't had yet.
-    #[cfg(all(feature = "plants", feature = "rot"))]
-    rain_day: u64,
-    /// How far lying snow has got, while it is on ([`Sandbox::lie_snow`]).
+    /// `Game::looks` when those were made.
     #[cfg(feature = "plants")]
-    pub(crate) snow: Option<crate::snow::Clock>,
+    looked: u64,
     /// Who is saying what (fv-speech), for whatever shows it: sound, or a line over
     /// their heads. Derived, like sound: a loaded world starts with nobody speaking.
     #[cfg(feature = "bodies")]
@@ -373,13 +328,64 @@ fn start() { let _ = fv_core::sim::CLOCK.set(browser_clock); }
 fn err(e: impl Into<String>) -> JsError { JsError::new(&e.into()) }
 
 impl Sandbox {
-    pub fn from_sim(sim: Sim) -> Sandbox {
+    pub fn from_sim(sim: Sim) -> Sandbox { Sandbox::of(Game::new(sim)) }
+
+    /// The page round a game: how it is drawn is worked out from it.
+    fn of(game: Game) -> Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
-        let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "lives")] lives: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "plants")] snow: None, #[cfg(feature = "bodies")] talk: Default::default(), #[cfg(feature = "bodies")] panting: Default::default(), #[cfg(feature = "sound")] sound: None }
+        let valley = game.place().map(|p| Box::new(crate::valley::Valley::of(game.sim(), p)));
+        #[allow(unused_mut)]
+        let mut s = Sandbox { game, viewer: Viewer::new(), phase_ms: [0.0; PHASES], valley, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(feature = "plants")] looked: 0, #[cfg(feature = "bodies")] talk: Default::default(), #[cfg(feature = "bodies")] panting: Default::default(), #[cfg(feature = "sound")] sound: None };
+        s.look_again();
+        s
     }
-    pub fn sim(&self) -> &Sim { &self.sim }
+
+    /// The plants' looks, made again if they have changed.
+    fn look_again(&mut self) {
+        #[cfg(feature = "plants")]
+        if let Some(f) = self.game.flora.as_ref().filter(|_| self.looked != self.game.looks) {
+            (self.leafy, self.twigs) = fv_plants::foliage::looks(f, &self.game.sim);
+            self.looked = self.game.looks;
+        }
+    }
+
+    /// What the page follows tick by tick, told of the tick just done.
+    #[allow(unused_variables)]
+    fn told(&mut self) -> (&mut Game, impl FnMut(&Game) + '_) {
+        let Sandbox { game, #[cfg(feature = "bodies")] talk, #[cfg(feature = "bodies")] panting, #[cfg(feature = "sound")] sound, .. } = self;
+        (game, move |game: &Game| {
+            // Who is gone, or out of their senses, says no more.
+            #[cfg(feature = "bodies")]
+            if let Some(b) = game.bodies.as_ref() {
+                let tick = game.sim.world.tick;
+                for b in &b.list {
+                    let p = panting.entry(b.id).or_insert((Default::default(), b.store, b.stomach));
+                    // (What has left its fat, and its food: 2·10⁻¹⁹ J each, as `fv_body` counts.)
+                    let burnt = ((p.1 - b.store) + (p.2 - b.stomach).max(0)).max(0) as f64 * 2e-19;
+                    p.0.tick(burnt, b.basal_q() as f64 * 2e-19);
+                    (p.1, p.2) = (b.store, b.stomach);
+                }
+                if panting.len() > b.list.len() { panting.retain(|id, _| b.list.iter().any(|b| b.id == *id)) }
+                let gone: Vec<u64> = talk.now(tick).map(|(u, _)| u.who).filter(|w| b.list.iter().find(|b| b.id == *w).is_none_or(|b| b.faint != fv_body::wounds::Faint::No)).collect();
+                for who in gone { talk.stop(who, tick) }
+            }
+            // Sound: read the tick's events and what reached the listener.
+            // Only reads; its state is its own (world hashes equal on or off).
+            #[cfg(feature = "sound")]
+            if let Some(s) = sound.as_mut() { s.after_tick(&game.sim, #[cfg(feature = "bodies")] game.bodies.as_ref()) }
+        })
+    }
+
+    /// One tick, and the page told of it.
+    fn tick_once(&mut self) {
+        let (game, mut told) = self.told();
+        game.tick();
+        told(game);
+        drop(told);
+        self.look_again();
+    }
+    pub fn sim(&self) -> &Sim { &self.game.sim }
     /// The generated valley's drawing state, if this is one (probes).
     #[doc(hidden)]
     pub fn valley_state(&self) -> Option<&crate::valley::Valley> { self.valley.as_deref() }
@@ -388,28 +394,28 @@ impl Sandbox {
     /// caches), as `SBX1` bytes. Version 1.
     fn own_state(&self) -> Vec<u8> {
         let mut o = vec![SBX_VERSION, Self::parts()];
-        match self.valley_args {
+        match self.game.place.as_ref().map(|p| (p.metres, p.seed, p.dryness)) {
             None => o.push(0),
             Some((m, seed, dry)) => { o.push(1); o.extend_from_slice(&m.to_le_bytes()); o.extend_from_slice(&seed.to_le_bytes()); o.extend_from_slice(&dry.to_le_bytes()); }
         }
-        o.extend_from_slice(&self.seq.to_le_bytes());
-        o.extend_from_slice(&self.seq_tick.to_le_bytes());
-        o.extend_from_slice(&self.edits.to_le_bytes());
+        o.extend_from_slice(&self.game.seq.to_le_bytes());
+        o.extend_from_slice(&self.game.seq_tick.to_le_bytes());
+        o.extend_from_slice(&self.game.edits.to_le_bytes());
         #[cfg(feature = "bodies")]
-        { o.push(self.last_body.is_some() as u8); o.extend_from_slice(&self.last_body.unwrap_or(0).to_le_bytes()); }
+        { o.push(self.game.last_body.is_some() as u8); o.extend_from_slice(&self.game.last_body.unwrap_or(0).to_le_bytes()); }
         #[cfg(all(feature = "bodies", feature = "rot"))]
         {
-            o.extend_from_slice(&(self.dying.len() as u32).to_le_bytes());
-            for &(id, w) in &self.dying { o.extend_from_slice(&id.to_le_bytes()); o.extend_from_slice(&w.to_le_bytes()); }
+            o.extend_from_slice(&(self.game.dying.len() as u32).to_le_bytes());
+            for &(id, w) in &self.game.dying { o.extend_from_slice(&id.to_le_bytes()); o.extend_from_slice(&w.to_le_bytes()); }
         }
         #[cfg(feature = "plants")]
         {
-            o.extend_from_slice(&self.flora_edits.to_le_bytes());
-            o.extend_from_slice(&(self.planting.len() as u32).to_le_bytes());
-            for &(x, y, sp, w) in &self.planting { o.extend_from_slice(&(x as u32).to_le_bytes()); o.extend_from_slice(&(y as u32).to_le_bytes()); o.push(sp); o.extend_from_slice(&w.to_le_bytes()); }
+            o.extend_from_slice(&self.game.flora_edits.to_le_bytes());
+            o.extend_from_slice(&(self.game.planting.len() as u32).to_le_bytes());
+            for &(x, y, sp, w) in &self.game.planting { o.extend_from_slice(&(x as u32).to_le_bytes()); o.extend_from_slice(&(y as u32).to_le_bytes()); o.push(sp); o.extend_from_slice(&w.to_le_bytes()); }
         }
         #[cfg(all(feature = "plants", feature = "rot"))]
-        o.extend_from_slice(&self.rain_day.to_le_bytes());
+        o.extend_from_slice(&self.game.rain_day.to_le_bytes());
         // Rot's side of the sandbox (rot itself is fv-rot's, in its own
         // slot): how many substances the world has (rot's are added the
         // first time someone dies), whether rot has started, what it has
@@ -417,16 +423,16 @@ impl Sandbox {
         // was last told of.
         #[cfg(feature = "rot")]
         {
-            o.extend_from_slice(&(self.sim.world.subs.len() as u16).to_le_bytes());
-            o.push(self.rot.is_some() as u8);
-            o.extend_from_slice(&self.rot.as_ref().map_or(0, |r| r.1).to_le_bytes());
-            o.extend_from_slice(&(self.rot_edits.len() as u32).to_le_bytes());
-            for at in &self.rot_edits { for v in at { o.extend_from_slice(&(*v as u64).to_le_bytes()) } }
+            o.extend_from_slice(&(self.game.sim.world.subs.len() as u16).to_le_bytes());
+            o.push(self.game.rot.is_some() as u8);
+            o.extend_from_slice(&self.game.rot.as_ref().map_or(0, |r| r.1).to_le_bytes());
+            o.extend_from_slice(&(self.game.rot_edits.len() as u32).to_le_bytes());
+            for at in &self.game.rot_edits { for v in at { o.extend_from_slice(&(*v as u64).to_le_bytes()) } }
         }
         #[cfg(all(feature = "plants", feature = "rot"))]
         {
-            o.extend_from_slice(&(self.live_last.len() as u32).to_le_bytes());
-            for (at, v) in &self.live_last { for c in at { o.extend_from_slice(&(*c as u64).to_le_bytes()) } o.extend_from_slice(&v.to_le_bytes()) }
+            o.extend_from_slice(&(self.game.live_last.len() as u32).to_le_bytes());
+            for (at, v) in &self.game.live_last { for c in at { o.extend_from_slice(&(*c as u64).to_le_bytes()) } o.extend_from_slice(&v.to_le_bytes()) }
         }
         o
     }
@@ -438,29 +444,29 @@ impl Sandbox {
 
     /// [`Sandbox::save`] with its reason as text (tests, examples).
     pub fn save_bytes(&mut self) -> Result<Vec<u8>, String> {
-        self.sim.sync();
-        if self.valley.as_ref().is_some_and(|v| !v.pending.is_empty()) { return Err("an edit is waiting for its ground: save after the next tick".into()) }
+        self.game.sim.sync();
+        if !self.game.waiting.is_empty() { return Err("an edit is waiting for its ground: save after the next tick".into()) }
         #[cfg(feature = "plants")]
-        if let Some(f) = self.flora.as_ref() { fv_plants::save::put(&mut self.sim, f)? }
+        if let Some(f) = self.game.flora.as_ref() { fv_plants::save::put(&mut self.game.sim, f)? }
         #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_ref() { fv_body::save::put(&mut self.sim, b) }
+        if let Some(b) = self.game.bodies.as_ref() { fv_body::save::put(&mut self.game.sim, b) }
         // (Only while somebody lives: a save with nobody is the same bytes
         // as a build without `lives` writes.)
         #[cfg(feature = "lives")]
         {
-            self.bury();
-            if let Some(l) = self.lives.as_ref() { self.sim.ext.insert(fv_core::ext_tags::LIVES, fv_lives::save::encode(l)); }
+            self.game.bury();
+            if let Some(l) = self.game.lives.as_ref() { self.game.sim.ext.insert(fv_core::ext_tags::LIVES, fv_lives::save::encode(l)); }
         }
         #[cfg(feature = "rot")]
-        if let Some((r, _)) = self.rot.as_ref() { fv_rot::save::put(&mut self.sim, r) }
-        self.sim.ext.insert(SBX_TAG, self.own_state());
+        if let Some((r, _)) = self.game.rot.as_ref() { fv_rot::save::put(&mut self.game.sim, r) }
+        self.game.sim.ext.insert(SBX_TAG, self.own_state());
         #[cfg(feature = "plants")]
-        if let Some(c) = &self.snow { self.sim.ext.insert(crate::snow::TAG, c.bytes()); }
-        let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
+        if let Some(c) = &self.game.snow { self.game.sim.ext.insert(crate::snow::TAG, c.bytes()); }
+        let out = fv_core::checkpoint::try_export(&self.game.sim).map_err(|e| format!("can't save now: {e:?}"));
         // Out of the slot again: while there, they're part of the world's hash.
         #[cfg(feature = "plants")]
-        self.sim.ext.remove(&crate::snow::TAG);
-        for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS, fv_core::ext_tags::MICROBES, fv_core::ext_tags::LIVES] { self.sim.ext.remove(&t); }
+        self.game.sim.ext.remove(&crate::snow::TAG);
+        for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS, fv_core::ext_tags::MICROBES, fv_core::ext_tags::LIVES] { self.game.sim.ext.remove(&t); }
         out.map(|c| frame(&c, self.build.as_ref()))
     }
 
@@ -638,9 +644,9 @@ impl Sandbox {
         // generated world saved before its levels, which fv-core reads, is
         // none of them.
         if sim.world.gen.is_some() && sim.levels.is_none() { return Err("a sandbox save of a valley without its levels".into()) }
-        let drawing = match valley_args {
+        let place = match valley_args {
             Some((m, seed, dry)) => {
-                let (made, v) = crate::valley::build_in(m, seed, dry);
+                let (made, place) = fv_game::valley::make(m, seed, dry);
                 let (a, b) = (made.world.gen.as_ref().expect("a valley is generated"), sim.world.gen.as_ref().expect("checked"));
                 let dims = |w: &World| [w.bx, w.by, w.bz];
                 if a.corner != b.corner || dims(&made.world) != dims(&sim.world) { return Err(format!("a sandbox save of a {m} m valley whose box isn't that valley's ({:?} {:?}, not {:?} {:?})", b.corner, dims(&sim.world), a.corner, dims(&made.world))) }
@@ -650,18 +656,13 @@ impl Sandbox {
                 // every tag this build reads may be, FVGR too).
                 let tag = b.gen.tag();
                 if !local && !tag.from_a_peer { return Err(format!("a peer's valley made by an older generator ({}): it opens from the player's own file only", String::from_utf8_lossy(&tag.tag))) }
-                Some(v)
+                Some(place)
             }
             None => None,
         };
-        let mut s = Sandbox::from_sim(sim);
-        if let Some(v) = drawing {
-            // The valley's drawing, made again (its state is the world's).
-            s.valley = Some(Box::new(v));
-            s.valley_args = valley_args;
-        }
+        let mut s = Game::new(sim);
+        s.place = place;
         (s.seq, s.seq_tick, s.edits) = (seq, seq_tick, edits);
-        s.saved_build = saved_build;
         #[cfg(feature = "bodies")]
         { s.bodies = bodies; s.last_body = last_body; }
         #[cfg(feature = "lives")]
@@ -670,7 +671,7 @@ impl Sandbox {
         { s.dying = dying; }
         #[cfg(feature = "plants")]
         {
-            if let Some(f) = flora.as_ref() { (s.leafy, s.twigs) = fv_plants::foliage::looks(f, &s.sim) }
+            s.looks = flora.is_some() as u64;
             (s.flora, s.flora_edits, s.planting, s.snow) = (flora, flora_edits, planting, snow);
         }
         #[cfg(all(feature = "plants", feature = "rot"))]
@@ -688,6 +689,8 @@ impl Sandbox {
         if old_rot {
             if let (Some((r, _)), Some(f)) = (s.rot.as_mut(), s.flora.as_ref()) { r.set_covered(f.covered_columns(&s.sim)) }
         }
+        let mut s = Sandbox::of(s);
+        s.saved_build = saved_build;
         Ok(s)
     }
 
@@ -697,8 +700,8 @@ impl Sandbox {
         #[allow(unused_mut)]
         let mut l = self.living_now();
         #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_ref() {
-            l.figures = self.smoother.smooth(std::mem::take(&mut l.figures), &b.list, Some(&self.sim.world), self.sim.world.tick, 0.0);
+        if let Some(b) = self.game.bodies.as_ref() {
+            l.figures = self.smoother.smooth(std::mem::take(&mut l.figures), &b.list, Some(&self.game.sim.world), self.game.sim.world.tick, 0.0);
         }
         l
     }
@@ -708,29 +711,31 @@ impl Sandbox {
     /// digest (and so in the save) or marked as the drawing's alone.
     pub fn digest(&self) -> u64 {
         let Sandbox {
-            #[cfg(feature = "bodies")] smoother: _, // the screen's
-            sim, seq: _, seq_tick: _, edits: _, valley_args: _, // in own_state
-            build: _, saved_build: _, // in the save's frame: information only, no part of the world
-            valley,
+            game, build: _, saved_build: _, // (the builds are in the save's frame: information only, no part of the world)
             // The drawing's alone, worked out again after a load.
-            viewer: _, phase_ms: _, covers_sent: _, foliage_sent: _, books_cache: _,
+            valley: _, viewer: _, phase_ms: _, covers_sent: _, foliage_sent: _, books_cache: _,
+            #[cfg(feature = "bodies")] smoother: _,
+            #[cfg(feature = "plants")] twigs: _, #[cfg(feature = "plants")] leafy: _, #[cfg(feature = "plants")] looked: _,
+            #[cfg(feature = "bodies")] talk: _, // what is said, told from outside: nothing in the world acts on it
+            #[cfg(feature = "bodies")] panting: _, // derived: only reads the bodies
+            #[cfg(feature = "sound")] sound: _, // derived: only reads the world, never saved
+        } = self;
+        let Game {
+            looks: _, // the drawing's: whether to look again
+            sim, place, waiting, seq: _, seq_tick: _, edits: _, // in own_state
             #[cfg(feature = "bodies")] bodies,
             #[cfg(feature = "lives")] lives,
             #[cfg(feature = "bodies")] last_body: _, // in own_state
             #[cfg(all(feature = "bodies", feature = "rot"))] dying: _, // in own_state
             #[cfg(feature = "rot")] rot,
-            #[cfg(feature = "rot")] rot_edits,
+            #[cfg(feature = "rot")] rot_edits: _, // in own_state
             #[cfg(feature = "plants")] flora,
             #[cfg(feature = "plants")] flora_edits: _, // in own_state
             #[cfg(feature = "plants")] planting: _, // in own_state
-            #[cfg(feature = "plants")] twigs: _, #[cfg(feature = "plants")] leafy: _, // the drawing's, from the flora
-            #[cfg(all(feature = "plants", feature = "rot"))] live_last,
+            #[cfg(all(feature = "plants", feature = "rot"))] live_last: _, // in own_state
             #[cfg(all(feature = "plants", feature = "rot"))] rain_day: _, // in own_state
             #[cfg(feature = "plants")] snow,
-            #[cfg(feature = "bodies")] talk: _, // what is said, told from outside: nothing in the world acts on it
-            #[cfg(feature = "bodies")] panting: _, // derived: only reads the bodies
-            #[cfg(feature = "sound")] sound: _, // derived: only reads the world, never saved
-        } = self;
+        } = game;
         // FNV-1a over the engine's hash, the sandbox's own state and each
         // part's digest of its live state (so state a save misses shows).
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -738,7 +743,7 @@ impl Sandbox {
         eat(&sim.hash().to_le_bytes());
         eat(&self.own_state());
         // Edits held for their ground (a save waits until there are none).
-        eat(format!("{:?}", valley.as_ref().map(|v| &v.pending)).as_bytes());
+        eat(format!("{:?}", place.as_ref().map(|_| waiting)).as_bytes());
         #[cfg(feature = "bodies")]
         eat(&bodies.as_ref().map_or(0, |b| b.digest()).to_le_bytes());
         // (Nothing at all with nobody living: as a build without `lives`.)
@@ -752,11 +757,6 @@ impl Sandbox {
         // Rot, all of it (its side in the sandbox is in `own_state`).
         #[cfg(feature = "rot")]
         eat(&rot.as_ref().map_or(0, |(r, _)| r.digest()).to_le_bytes());
-        // (`rot_edits` and `live_last` are in `own_state`.)
-        #[cfg(feature = "rot")]
-        let _ = rot_edits;
-        #[cfg(all(feature = "plants", feature = "rot"))]
-        let _ = live_last;
         h
     }
     /// The creatures' side of the ears, to tell it what a mind has someone say
@@ -770,9 +770,9 @@ impl Sandbox {
     /// gives them one calls this with what it chose.)
     #[cfg(feature = "bodies")]
     pub fn say(&mut self, mut u: fv_speech::Utterance) -> bool {
-        let Some(b) = self.bodies.as_ref().and_then(|b| b.list.iter().find(|b| b.id == u.who)) else { return false };
+        let Some(b) = self.game.bodies.as_ref().and_then(|b| b.list.iter().find(|b| b.id == u.who)) else { return false };
         if b.faint != fv_body::wounds::Faint::No { return false }
-        u.began = self.sim.world.tick;
+        u.began = self.game.sim.world.tick;
         // (How out of breath they are is the body's to say, if nobody has.)
         u.how.breathless = u.how.breathless.max(self.panting.get(&u.who).map_or(0, |p| p.0.breathless()));
         u.how = u.how.held();
@@ -792,63 +792,53 @@ impl Sandbox {
 
     /// The living bodies and their books (the soak reads these).
     #[cfg(feature = "bodies")]
-    pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.bodies.as_ref() }
+    pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.game.bodies.as_ref() }
     /// The minds living in bodies, while there are any.
     #[cfg(feature = "lives")]
-    pub fn lives(&self) -> Option<&fv_lives::Lives> { self.lives.as_ref() }
-    /// Minds whose bodies have gone go too; with the last of them the
-    /// sandbox is as if there had been none.
-    #[cfg(feature = "lives")]
-    fn bury(&mut self) {
-        let (Some(l), Some(b)) = (self.lives.as_mut(), self.bodies.as_mut()) else { return };
-        l.bury(b);
-        if l.list.is_empty() { self.lives = None; b.day = Default::default() }
-    }
+    pub fn lives(&self) -> Option<&fv_lives::Lives> { self.game.lives.as_ref() }
     /// The people, to set up a run or a test outside the browser.
     #[cfg(feature = "bodies")]
-    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.bodies.as_mut() }
+    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.game.bodies.as_mut() }
+
+    /// The game itself, to read.
+    pub fn game(&self) -> &Game { &self.game }
+    #[cfg(feature = "plants")]
+    pub fn lying_snow(&self) -> Option<&fv_core::snow::Snow> { self.game.lying_snow() }
+    /// [`Game::lie_through`] (tests).
+    #[cfg(feature = "plants")]
+    pub fn lie_through(&mut self, day: u64) { self.game.lie_through(day) }
+    /// [`Game::snow_water_waiting`] (tests, probes).
+    #[cfg(feature = "plants")]
+    pub fn snow_water_waiting(&self) -> (usize, i64, u64) { self.game.snow_water_waiting() }
+    /// [`Game::snow_clock_bytes`] (tests).
+    #[cfg(feature = "plants")]
+    pub fn snow_clock_bytes(&self) -> Vec<u8> { self.game.snow_clock_bytes() }
 
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
-    pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
+    pub fn rot(&self) -> Option<&fv_rot::Rot> { self.game.rot.as_ref().map(|r| &r.0) }
     /// The day of the plants' calendar rot's weather has reached.
     #[cfg(all(feature = "plants", feature = "rot"))]
-    pub fn rain_day(&self) -> u64 { self.rain_day }
+    pub fn rain_day(&self) -> u64 { self.game.rain_day }
     /// The plants, once started (see [`Sandbox::grow_days`]).
     #[cfg(feature = "plants")]
-    pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.flora.as_ref() }
+    pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.game.flora.as_ref() }
     /// The plants, to change their settings (tests and examples).
     #[cfg(feature = "plants")]
-    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.flora.as_mut() }
-    /// Start the flora if need be, and fit its columns again to the
-    /// ground if the world was edited since (a mound, a dug hole).
-    #[cfg(feature = "plants")]
-    pub(crate) fn ready_flora(&mut self) {
-        let edits = self.edits;
-        if self.flora.is_none() {
-            let mut f = new_flora(&self.sim);
-            // The valley's refined ground has many grass cells, and light is
-            // what costs (a season after a fire: 5.1 s native at 7 days, 0.5 s
-            // at 30, 16 m): measured monthly there, as WO25 advises.
-            if self.valley.is_some() { f.light_every = 30 }
-            self.flora = Some(f);
-            self.flora_edits = edits
-        }
-        if self.flora_edits != edits { self.flora.as_mut().unwrap().refresh_columns(&self.sim); self.flora_edits = edits }
-    }
+    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.game.flora.as_mut() }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
     /// figures or covers yet (bodies, animals and colonies land with WO24,
     /// WO26 and WO22/25); the wind is the sim's mean wind.
     pub fn living_now(&self) -> fv_draw::Living {
-        let w = self.sim.flow.wind_mean;
+        let w = self.game.sim.flow.wind_mean;
         #[allow(unused_mut)]
         let mut figures = Vec::new();
         #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_ref() { figures = b.figures(Some(&self.sim.world), self.sim.world.tick, 0.0) }
+        if let Some(b) = self.game.bodies.as_ref() { figures = b.figures(Some(&self.game.sim.world), self.game.sim.world.tick, 0.0) }
         #[allow(unused_mut)]
         let mut covers = Vec::new();
         #[cfg(feature = "rot")]
-        if let Some((r, _)) = self.rot.as_ref() { covers = r.covers(&self.sim) }
+        if let Some((r, _)) = self.game.rot.as_ref() { covers = r.covers(&self.game.sim) }
         // The grass and leaves as the plants see them (WO25): live share,
         // wilting, autumn colour, litter. Sent only when they change.
         #[cfg(feature = "plants")]
@@ -859,166 +849,26 @@ impl Sandbox {
         let twigs = self.twigs.clone();
         #[cfg(not(feature = "plants"))]
         let twigs = Vec::new();
-        fv_draw::Living { tick: self.sim.world.tick, figures, covers, foliage, twigs, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+        fv_draw::Living { tick: self.game.sim.world.tick, figures, covers, foliage, twigs, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
     }
 
-    /// One tick of the world, and of the people in it (their loads on the
-    /// ground before it, their own step after it).
-    fn tick_once(&mut self) {
-        // The people and rot stand in for physics: their writes between
-        // ticks don't count as edits, so the steady light keeps its cadence
-        // (a user's edit since the last tick still does).
-        #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_mut() {
-            let edited = self.sim.steady_stale();
-            // Branches too thin for whoever is on them give way.
-            #[cfg(feature = "plants")]
-            if let Some(f) = self.flora.as_ref() {
-                if b.snap_branches(&mut self.sim, |w, on| f.breaks(w, on)) > 0 { (self.leafy, self.twigs) = fv_plants::foliage::looks(f, &self.sim) }
-            }
-            b.write_loads(&mut self.sim.world);
-            if !edited { self.sim.writes_are_physics() }
-        }
-        self.sim.step();
-        #[cfg(feature = "lives")]
-        let mut done = Vec::new();
-        #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_mut() {
-            // What living twigs bear, for whoever is about to tread or perch on one.
-            #[cfg(feature = "plants")]
-            if let Some(f) = self.flora.as_ref() {
-                let edited = self.sim.steady_stale();
-                b.feel_twigs(&mut self.sim, |w, cells| f.bears(w, cells).into_iter().map(|b| b.map(|b| b.load_mn)).collect());
-                if !edited { self.sim.writes_are_physics() }
-            }
-            let _came = b.step(&mut self.sim);
-            #[cfg(feature = "lives")]
-            if self.lives.is_some() { done.extend_from_slice(&_came) }
-            // Whoever has come down, dying, lies as flesh next (below).
-            #[cfg(feature = "rot")]
-            self.dying.extend(_came.into_iter().filter(|o| o.1 == fv_body::body::Outcome::Collapsed).map(|o| (o.0, 0)));
-        }
-        #[cfg(feature = "rot")]
-        if let Some((r, seen)) = self.rot.as_mut() {
-            // (Blood first: ground taken on after it would count it as its own.)
-            #[cfg(feature = "bodies")]
-            if let Some(b) = self.bodies.as_mut() { take_blood(b, r, &self.sim) }
-            // Dead matter placed since (an edit lands on the tick after it's
-            // made): start rotting it too.
-            // (Not in the valley: a scan of every cell there costs a
-            // quarter of a second; its ground was taken when rot started.)
-            if *seen != self.edits { if self.valley.is_none() { adopt_new(r, &self.sim) } *seen = self.edits }
-            if self.valley.is_some() && !self.rot_edits.is_empty() {
-                let sim = &self.sim;
-                let before = r.patches.len();
-                self.rot_edits.retain(|&at| {
-                    if !crate::valley::fine(sim, crate::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) { return true }
-                    if !r.patches.contains_key(&at) && fv_rot::Rot::dead_for_sure(sim, at) { r.adopt(sim, at); }
-                    false
-                });
-                // Adopting takes the ground round what was put, which may
-                // hold live roots: label them before rot steps.
-                #[cfg(feature = "plants")]
-                if r.patches.len() > before { if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, sim, &mut self.live_last) } }
-            }
-            #[cfg(feature = "bodies")]
-            if let Some(b) = self.bodies.as_mut() { take_urine(b, r, &mut self.sim) }
-            r.after_tick(&mut self.sim);
-        }
-        #[cfg(all(feature = "bodies", feature = "rot"))]
-        let laid = !self.dying.is_empty() && self.finish_dying();
-        #[cfg(not(all(feature = "bodies", feature = "rot")))]
-        let laid = false;
-        #[cfg(feature = "plants")]
-        if !self.planting.is_empty() { self.finish_planting() }
-        // Last, when whoever died this tick has gone: the minds see the
-        // tick's end and tell their bodies what to do in the next.
-        #[cfg(feature = "lives")]
-        if self.lives.is_some() {
-            self.bury();
-            if let (Some(l), Some(b)) = (self.lives.as_mut(), self.bodies.as_mut()) { l.step(&mut self.sim, b, &done) }
-        }
-        // (But a body laid down counts as an edit, as a stone put there does:
-        // the steady light is traced afresh for it, or it would come up out
-        // of the dark a quarter at a time over four ticks.)
-        if !laid { self.sim.writes_are_physics() }
-        #[cfg(feature = "plants")]
-        self.snow_tick();
-        // Who is gone, or out of their senses, says no more.
-        #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_ref() {
-            let tick = self.sim.world.tick;
-            for b in &b.list {
-                let p = self.panting.entry(b.id).or_insert((Default::default(), b.store, b.stomach));
-                // (What has left its fat, and its food: 2·10⁻¹⁹ J each, as `fv_body` counts.)
-                let burnt = ((p.1 - b.store) + (p.2 - b.stomach).max(0)).max(0) as f64 * 2e-19;
-                p.0.tick(burnt, b.basal_q() as f64 * 2e-19);
-                (p.1, p.2) = (b.store, b.stomach);
-            }
-            if self.panting.len() > b.list.len() { self.panting.retain(|id, _| b.list.iter().any(|b| b.id == *id)) }
-            let gone: Vec<u64> = self.talk.now(tick).map(|(u, _)| u.who).filter(|w| b.list.iter().find(|b| b.id == *w).is_none_or(|b| b.faint != fv_body::wounds::Faint::No)).collect();
-            for who in gone { self.talk.stop(who, tick) }
-        }
-        // Sound: read the tick's events and what reached the listener.
-        // Only reads; its state is its own (world hashes equal on or off).
-        #[cfg(feature = "sound")]
-        if let Some(s) = self.sound.as_mut() { s.after_tick(&self.sim, #[cfg(feature = "bodies")] self.bodies.as_ref()) }
-    }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
     /// The simulation, to set up a run outside the browser (examples).
-    pub fn sim_mut(&mut self) -> &mut Sim { &mut self.sim }
+    pub fn sim_mut(&mut self) -> &mut Sim { &mut self.game.sim }
 
     /// The valley's drawing (if a valley) and the simulation it draws, at
     /// once (for tests driving the drawing view by view; view only).
-    pub fn valley_with_sim(&mut self) -> (Option<&mut crate::valley::Valley>, &Sim) { (self.valley.as_deref_mut(), &self.sim) }
+    pub fn valley_with_sim(&mut self) -> (Option<&mut crate::valley::Valley>, &Sim) { (self.valley.as_deref_mut(), &self.game.sim) }
     /// Mean ms per phase over the last `step` (zeros without `phase-timing`).
     pub fn phase_ms(&self) -> [f64; PHASES] { self.phase_ms }
     /// The valley's bricks, and bricks drawn so far (see [`crate::valley::Valley::fill_counts`]).
     pub fn fill_counts(&self) -> (usize, u64) { self.valley.as_ref().map_or((0, 0), |v| v.fill_counts()) }
     /// The valley's view as the renderer gets it (examples and tests).
     pub fn valley_view(&mut self) -> Option<fv_core::view::View> {
-        self.sim.sync();
+        self.game.sim.sync();
         let v = self.valley.as_mut()?;
-        Some(v.view(&self.sim).0)
-    }
-
-    /// A tool's edit: on the valley, a `Put` aimed at a brick that isn't at
-    /// 10 cm is sent now (fv-core refuses it and refines the brick) and
-    /// held, to be sent again once the brick is refined.
-    fn edit(&mut self, command: Command) {
-        if let (Some(v), Command::Put { x, y, z, .. }) = (self.valley.as_mut(), command) {
-            if !crate::valley::fine(&self.sim, crate::valley::key_of(x, y, z)) { v.pending.push(command) }
-        }
-        self.schedule(command)
-    }
-
-    /// Held edits whose bricks are refined now go in this tick.
-    fn release(&mut self) {
-        let Some(v) = self.valley.as_mut() else { return };
-        let (ready, wait): (Vec<Command>, Vec<Command>) = v.pending.drain(..).partition(|c| { let (x, y, z) = c.at(); crate::valley::fine(&self.sim, crate::valley::key_of(x, y, z)) });
-        v.pending = wait;
-        for c in ready { self.schedule(c) }
-    }
-
-    fn schedule(&mut self, command: Command) {
-        #[cfg(feature = "rot")]
-        // (Before rot starts, its first scan takes what's there.)
-        if let (Some(_), Some(_), Command::Put { x, y, z, .. }) = (self.valley.as_ref(), self.rot.as_ref(), command) {
-            let at = [x as usize, y as usize, z as usize];
-            self.rot_edits.push(at);
-            if at[2] > 0 { self.rot_edits.push([at[0], at[1], at[2] - 1]) }
-        }
-        let tick = self.sim.world.tick;
-        if tick != self.seq_tick { self.seq_tick = tick; self.seq = 0 }
-        self.sim.schedule(Scheduled { tick, peer: 0, seq: self.seq, command });
-        self.seq += 1;
-        self.edits += 1;
-    }
-
-    fn inside(&self, x: i32, y: i32, z: i32) -> bool {
-        let w = &self.sim.world;
-        x >= 0 && y >= 0 && z >= 0 && (x as usize) < w.nx && (y as usize) < w.ny && (z as usize) < w.nz
+        Some(v.view(&self.game.sim).0)
     }
 
     /// The bonds a cell of a `dx`×`dy`×`dz` block gets at offset (i, j, k):
@@ -1048,11 +898,7 @@ impl Sandbox {
     /// no dead fuel at all (the valley before seasons).
     pub fn generated_in(metres: u32, seed: u32, dryness: i32) -> Result<Sandbox, JsError> {
         if !VALLEY_METRES.contains(&metres) { return Err(err("the valley is 8–256 m across")) }
-        let (sim, v) = crate::valley::build_in(metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 });
-        let mut s = Sandbox::from_sim(sim);
-        s.valley = Some(Box::new(v));
-        s.valley_args = Some((metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 }));
-        Ok(s)
+        Ok(Sandbox::of(Game::valley(metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 })))
     }
 
     /// The whole world as bytes, for a save or a peer joining late (see
@@ -1100,7 +946,7 @@ impl Sandbox {
     /// The top solid cell of column (x, y) (resident or still the
     /// generator's), or −1 for none.
     pub fn ground(&self, x: i32, y: i32) -> i32 {
-        let w = &self.sim.world;
+        let w = &self.game.sim.world;
         if x < 0 || y < 0 || x as usize >= w.nx || y as usize >= w.ny { return -1 }
         let (x, y) = (x as usize, y as usize);
         (0..w.nz).rev().find(|&z| {
@@ -1137,7 +983,7 @@ impl Sandbox {
     /// Spend about `ms` filling in the valley's view (view only); the next
     /// `view` carries what it drew.
     pub fn fill(&mut self, ms: f64) {
-        if let Some(v) = self.valley.as_mut() { v.fill(&self.sim, ms) }
+        if let Some(v) = self.valley.as_mut() { v.fill(&self.game.sim, ms) }
     }
 
     /// Films only: each view finishes the valley's drawing and every sweep
@@ -1160,9 +1006,9 @@ impl Sandbox {
     /// WO28).
     pub fn shadow_lag(&self) -> f32 { self.valley.as_ref().map_or(0.0, |v| v.shadow_lag().0) }
 
-    pub fn size(&self) -> Vec<u32> { let w = &self.sim.world; vec![w.nx as u32, w.ny as u32, w.nz as u32] }
-    pub fn tick(&self) -> f64 { self.sim.world.tick as f64 }
-    pub fn hash(&self) -> String { crate::hex(self.sim.hash()) }
+    pub fn size(&self) -> Vec<u32> { let w = &self.game.sim.world; vec![w.nx as u32, w.ny as u32, w.nz as u32] }
+    pub fn tick(&self) -> f64 { self.game.sim.world.tick as f64 }
+    pub fn hash(&self) -> String { crate::hex(self.game.sim.hash()) }
 
     /// The substances a tool can place: "id:name" joined by commas.
     pub fn substances() -> String {
@@ -1182,14 +1028,14 @@ impl Sandbox {
         let mut n = 0;
         for k in 0..d[2] { for j in 0..d[1] { for i in 0..d[0] {
             let (x, y, z) = (lo[0] + i, lo[1] + j, lo[2] + k);
-            if !self.inside(x, y, z) { continue }
+            if !self.game.inside(x, y, z) { continue }
             let bonds = if bonded { Self::block_bonds(i, j, k, d) } else { 0 };
             let fill = fill_of(kind, substance, bonds, um).map_err(err)?;
             let command = Command::Put { x: x as u16, y: y as u16, z: z as u16, fill, t };
             // (A temperature a cell may have: `Command::check`, which every
             // peer also applies when the tick comes.)
-            command.check(self.sim.world.subs.len()).map_err(|e| err(&e))?;
-            self.edit(command);
+            command.check(self.game.sim.world.subs.len()).map_err(|e| err(&e))?;
+            self.game.edit(command);
             n += 1;
         }}}
         Ok(n)
@@ -1197,18 +1043,18 @@ impl Sandbox {
 
     /// Hold a flame to a cell: `joules` this coming tick.
     pub fn heat(&mut self, x: i32, y: i32, z: i32, joules_: i32) -> bool {
-        if !self.inside(x, y, z) { return false }
+        if !self.game.inside(x, y, z) { return false }
         // (A flame's heat, never taken out: `Command::check`, which every
         // peer also applies when the tick comes.)
         let command = Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(joules_ as i64) };
-        if command.check(self.sim.world.subs.len()).is_err() { return false }
-        self.schedule(command);
+        if command.check(self.game.sim.world.subs.len()).is_err() { return false }
+        self.game.schedule(command);
         true
     }
 
     /// The mean wind the box sits in, mm/s along x and y (gusts and the
     /// ramp to it as `fv_core::flow::Flow`'s; 500, 120 by default).
-    pub fn set_wind(&mut self, x: i32, y: i32) { self.sim.flow.wind_mean = [x as i64, y as i64] }
+    pub fn set_wind(&mut self, x: i32, y: i32) { self.game.sim.flow.wind_mean = [x as i64, y as i64] }
 
     /// Turn sound on or off (an early test: fv-sound). On: after each tick the events are read
     /// off the world and what reaches the listener is buffered for
@@ -1218,20 +1064,20 @@ impl Sandbox {
     #[cfg(feature = "sound")]
     pub fn sound_on(&mut self, on: bool) {
         if on && self.sound.is_none() {
-            let w = &self.sim.world;
+            let w = &self.game.sim.world;
             let at = [w.nx as i32 / 2, w.ny as i32 / 2, w.nz as i32 / 2];
             #[allow(unused_mut)]
-            let mut sound = crate::sound::Sound::new(&mut self.sim, at);
+            let mut sound = crate::sound::Sound::new(&mut self.game.sim, at);
             // Whoever is in the middle of saying something is heard from there on.
             #[cfg(feature = "bodies")]
-            if let Some(b) = self.bodies.as_ref() {
-                let tick = self.sim.world.tick;
+            if let Some(b) = self.game.bodies.as_ref() {
+                let tick = self.game.sim.world.tick;
                 for (u, _) in self.talk.now(tick) { if let Some(b) = b.list.iter().find(|b| b.id == u.who) { sound.creatures.say(b, u, tick); } }
             }
             self.sound = Some(sound);
         } else if !on {
             self.sound = None;
-            fv_sound::Ears::unlisten(&mut self.sim);
+            fv_sound::Ears::unlisten(&mut self.game.sim);
         }
     }
 
@@ -1256,8 +1102,8 @@ impl Sandbox {
     /// [`fv_speech`] says what each means.
     #[cfg(feature = "bodies")]
     pub fn talk_json(&self) -> String {
-        let list = self.bodies.as_ref().map_or(&[][..], |b| &b.list);
-        let each: Vec<String> = self.talk.now(self.sim.world.tick).filter_map(|(u, p)| {
+        let list = self.game.bodies.as_ref().map_or(&[][..], |b| &b.list);
+        let each: Vec<String> = self.talk.now(self.game.sim.world.tick).filter_map(|(u, p)| {
             let at = list.iter().find(|b| b.id == u.who)?.pos.map(|v| v / fv_body::units::CELL);
             let (h, to) = (u.how, u.to.map_or("null".into(), |t| t.to_string()));
             // (No text in it comes from outside, so nothing needs quoting.)
@@ -1294,285 +1140,6 @@ impl Sandbox {
         format!("{{{}}}", parts.join(","))
     }
 
-    /// A seedling of `kind` (a species' name) on the ground column under
-    /// cell (x, y). Its id + 1, or 0 when it can't grow there (no soil, or
-    /// something in the way). In the valley, where its ground is still at
-    /// 40 cm and the engine is mid-step, the planting waits for the next
-    /// boundary (WO25's `plant_tree_why`, `NoPlant::Later`) and comes on a
-    /// tick soon after: then this says `u32::MAX`. Between ticks, from a
-    /// click.
-    #[cfg(feature = "plants")]
-    pub fn plant(&mut self, x: i32, y: i32, _z: i32, kind: &str) -> u32 {
-        if x < 0 || y < 0 { return 0 }
-        let Some(species) = fv_plants::species::SPECIES.iter().position(|s| s.name == kind) else { return 0 };
-        match self.plant_now(x as usize, y as usize, species as u8) {
-            Ok(k) => k as u32 + 1,
-            Err(fv_plants::flora::NoPlant::Later) => { self.planting.push((x as usize, y as usize, species as u8, 0)); u32::MAX }
-            Err(_) => 0,
-        }
-    }
-
-    #[cfg(feature = "plants")]
-    fn plant_now(&mut self, x: usize, y: usize, species: u8) -> Result<usize, fv_plants::flora::NoPlant> {
-        self.ready_flora();
-        let flora = self.flora.as_mut().unwrap();
-        let k = flora.plant_tree_why(&mut self.sim, x, y, species)?;
-        (self.leafy, self.twigs) = fv_plants::foliage::looks(flora, &self.sim);
-        self.edits += 1;
-        Ok(k)
-    }
-
-    /// Valley plantings waiting for their ground: tried after each tick;
-    /// dropped once planted or refused for good, or after 64 ticks.
-    #[cfg(feature = "plants")]
-    fn finish_planting(&mut self) {
-        for (x, y, sp, waited) in core::mem::take(&mut self.planting) {
-            if let Err(fv_plants::flora::NoPlant::Later) = self.plant_now(x, y, sp) {
-                if waited < 64 { self.planting.push((x, y, sp, waited + 1)) }
-            }
-        }
-    }
-
-    /// Grow the plants `days` days on the slow clock (the fine physics held):
-    /// grass and trees take up light, water and air, all booked. Starts
-    /// the flora on the first call. With rot on, rot owns decay, and dead
-    /// wood the plants let go of starts rotting. In the valley the trees'
-    /// ground is first brought back to 10 cm (WO25's `hold_ground`), which
-    /// the engine does only between coarse steps: the world runs a tick or
-    /// two for that if need be. Grass on 40 cm ground waits (not yet).
-    #[cfg(feature = "plants")]
-    pub fn grow_days(&mut self, days: u32) -> bool {
-        if days == 0 { return false }
-        #[cfg(all(feature = "bodies", feature = "rot"))]
-        self.land();
-        self.sim.sync();
-        self.ready_flora();
-        if self.valley.is_some() {
-            let mut ticks = 0;
-            while self.flora.as_ref().unwrap().hold_ground(&mut self.sim) == fv_plants::ground::Ground::Later {
-                if ticks == 64 { return false }
-                self.release();
-                self.tick_once();
-                ticks += 1;
-            }
-            // Edits held for those bricks may have landed in the ticks.
-            self.ready_flora();
-        }
-        // Lying snow keeps each day's rain and snow till it melts.
-        let from = self.flora.as_ref().unwrap().day;
-        let water: Vec<Option<i64>> = if self.snow.is_some() { (from..from + days as u64).map(|d| self.snow_day(d)).collect() } else { Vec::new() };
-        let flora = self.flora.as_mut().unwrap();
-        #[cfg(feature = "rot")]
-        match self.rot.as_mut() {
-            Some((r, _)) => flora.grow_days_watered_with(&mut self.sim, days, &water, r),
-            None => { flora.rot_on = false; flora.grow_days_watered(&mut self.sim, days, &water) }
-        }
-        #[cfg(not(feature = "rot"))]
-        flora.grow_days_watered(&mut self.sim, days, &water);
-        // Straight after the plants move matter (before rot's next step):
-        // tell rot which soil matter is alive, and hand it the dead wood.
-        #[cfg(feature = "rot")]
-        if let Some((r, _)) = self.rot.as_mut() {
-            // Dead wood first: adopting it takes the ground round it, which
-            // may hold live roots, and the labelling then covers those too.
-            for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
-            hand_over_live(flora, r, &self.sim, &mut self.live_last);
-            r.set_covered(flora.covered_columns(&self.sim));
-        }
-        (self.leafy, self.twigs) = fv_plants::foliage::looks(flora, &self.sim);
-        self.edits += 1;
-        true
-    }
-
-
-    /// A person (WO24's fv-body) standing on the ground under cell
-    /// (x, y, z). Returns its id. Between ticks, from a click: deterministic
-    /// for one player (a queued command for peers later).
-    #[cfg(feature = "bodies")]
-    pub fn place_body(&mut self, x: i32, y: i32, z: i32, _plan: &str) -> u32 {
-        self.sim.sync();
-        let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
-        // The valley's adults, a woman and a man by turns.
-        let who = fv_body::body::Build::villager(b.list.len() % 2 == 0, 30);
-        let id = b.place(x as i64, y as i64, z as i64, who, &self.sim.world);
-        self.last_body = Some(id);
-        self.edits += 1;
-        id as u32
-    }
-
-    /// A grown roe deer (a doe) standing on the ground under cell
-    /// (x, y, z), living by her own mind (WO35's fv-lives), founded from
-    /// `seed`. The world has no calendar: the first one placed says what day
-    /// of the year it is (0 to 364) and what second of the day; for the
-    /// rest those are not used. Returns her id. Between ticks, as
-    /// [`Sandbox::place_body`].
-    #[cfg(feature = "lives")]
-    pub fn place_roe(&mut self, x: i32, y: i32, z: i32, seed: u32, day_of_year: u32, second_of_day: u32) -> u32 {
-        self.sim.sync();
-        let t = self.sim.world.tick;
-        let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
-        let id = b.place(x as i64, y as i64, z as i64, fv_body::body::Build::DEER, &self.sim.world);
-        let l = self.lives.get_or_insert_with(|| fv_lives::Lives::new(&self.sim.world, fv_lives::Date::told(t, day_of_year, second_of_day)));
-        let roe = fv_lives::roe::Roe::new(id, seed as u64, &l.grass);
-        l.list.push(roe);
-        l.tell(t, b);
-        self.edits += 1;
-        id as u32
-    }
-
-    /// The page's "animal" tool: an animal of `kind` (from
-    /// `living_kinds`) living by its own mind, in a world where the first
-    /// one comes at four in the afternoon on the 20th of June. 0 if this
-    /// build has no such animal, or it can't be put there
-    /// ([`Sandbox::why_no_animal`]).
-    #[cfg(feature = "lives")]
-    pub fn place_animal(&mut self, x: i32, y: i32, z: i32, kind: &str) -> u32 {
-        if !self.why_no_animal(x, y).is_empty() { return 0 }
-        // (Each its own temper and its own luck, the same for the same clicks.)
-        let seed = self.bodies.as_ref().map_or(1, |b| b.next_id.max(1)) as u32;
-        if kind == "roe deer" { self.place_roe(x, y, z, seed, 170, 16 * 3_600) } else { 0 }
-    }
-
-    /// Why an animal can't be put at column (x, y), in words for the
-    /// player, or nothing if it can. (In water that is over
-    /// its legs there or within 3 m: none of them swims yet, and under a
-    /// river's banks it would stand until it starved.)
-    #[cfg(feature = "lives")]
-    pub fn why_no_animal(&self, x: i32, y: i32) -> String {
-        let w = &self.sim.world;
-        if x < 0 || y < 0 || x as usize >= w.nx || y as usize >= w.ny { return "That is outside the world.".into() }
-        let near = |d: i64| (x as i64 + d * 500_000 / fv_body::units::CELL, y as i64 + d * 500_000 / fv_body::units::CELL);
-        let water = |x: i64, y: i64| if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { 0 } else { fv_lives::grass::water(w, x, y) };
-        let deep = water(x as i64, y as i64) > 0 && (-6..=6).any(|dy| (-6..=6).any(|dx| water(near(dx).0, near(dy).1) > fv_body::body::Build::DEER.leg));
-        if deep { "The water is too deep there: animals can't swim yet.".into() } else { String::new() }
-    }
-
-    /// Send the person placed last walking (`run`: at a run) to cell (x, y).
-    /// False if there's no one, or they can't now (lying, falling).
-    #[cfg(feature = "bodies")]
-    pub fn walk_to(&mut self, x: i32, y: i32, run: bool) -> bool {
-        let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
-        let c = fv_body::units::CELL;
-        let goal = [x as i64 * c + c / 2, y as i64 * c + c / 2];
-        let speed = fv_body::units::mm_s(if run { 3_000 } else { 1_400 });
-        !matches!(b.act(id, fv_body::Act::WalkTo { goal, speed }, &mut self.sim), Some(fv_body::body::Outcome::Refused))
-    }
-
-    /// The person placed last dies: their muscles let go and they come down
-    /// (WO24's `Bodies::collapse`, a second or two of ticks), and then their
-    /// body lies as flesh where it came to rest (`Bodies::die`), its coat
-    /// their clothes, and rot (WO22) takes it from there, on the ticks and
-    /// on the skip-ahead button. Rot's local substances (`flesh`, `food`)
-    /// join the end of the world's substance table on the first death;
-    /// nothing else moves. In the valley the body lies only on ground held
-    /// at 10 cm: where that is still at 40 cm, the bricks round them are
-    /// refined first (the engine's `Levels::refine_at_boundary`), which
-    /// takes a tick or two more. Several can die at once. False if there's
-    /// no one left to. If there is no room for the flesh even at 10 cm they
-    /// lie there undecayed, still drawn. Between ticks, from a button.
-    #[cfg(all(feature = "bodies", feature = "rot"))]
-    pub fn body_dies(&mut self) -> bool {
-        let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
-        self.sim.sync();
-        let begun = b.collapse(id, &self.sim);
-        // The next one asked is the one placed before.
-        self.last_body = b.list.iter().rev().find(|b| b.id != id && !matches!(b.mode, fv_body::body::Mode::Collapse(_))).map(|b| b.id);
-        begun
-    }
-
-    /// Asks the engine to refine the coarse bricks round body `id` (its
-    /// soles' brick, the one under and the one above, two bricks either
-    /// side; `Levels::refine_at_boundary`). `Some(true)`: refined now;
-    /// `Some(false)`: nothing there to refine (or no such body); `None`: not
-    /// at a coarse step's boundary, ask again after a tick.
-    #[cfg(all(feature = "bodies", feature = "rot"))]
-    fn refine_for(&mut self, id: u64) -> Option<bool> {
-        let Some(pos) = self.bodies.as_ref().and_then(|b| b.list.iter().find(|b| b.id == id)).map(|b| b.pos) else { return Some(false) };
-        let bb = fv_body::units::CELL * fv_core::world::B as i64;
-        let k = pos.map(|c| c.div_euclid(bb) as i32);
-        let w = &self.sim.world;
-        let nb = [w.nx / fv_core::world::B, w.ny / fv_core::world::B, w.nz / fv_core::world::B].map(|n| n as i32);
-        let fv_core::sim::Sim { levels, world, books, .. } = &mut self.sim;
-        let lv = levels.as_mut()?;
-        let mut keys = Vec::new();
-        for dz in -1..=1 { for dy in -2..=2 { for dx in -2..=2 {
-            let key = [k[0] + dx, k[1] + dy, k[2] + dz];
-            if (0..3).all(|i| (0..nb[i]).contains(&key[i])) && lv.is_coarse_key(key) { keys.push(key) }
-        }}}
-        if keys.is_empty() { return Some(false) }
-        if lv.refine_at_boundary(world, books, &keys) { Some(true) } else { None }
-    }
-
-    /// Before a skip ahead: whoever is dying comes down first and lies as
-    /// flesh, so no one hangs in the air for a month: up to 370 ticks of the
-    /// world first (18.5 s of its time), usually 20 to 40.
-    #[cfg(all(feature = "bodies", feature = "rot"))]
-    fn land(&mut self) {
-        // (The longest fall, and the longest wait for the valley's ground.)
-        for _ in 0..fv_body::collapse::LONGEST + 70 {
-            let falling = self.bodies.as_ref().is_some_and(|b| b.list.iter().any(|b| matches!(b.mode, fv_body::body::Mode::Collapse(_)) && !fv_body::collapse::down(b)));
-            if !falling && self.dying.is_empty() { return }
-            self.release();
-            self.tick_once();
-        }
-    }
-
-    /// Whoever has come down lies as flesh now. In the valley the ground may
-    /// have to be refined for that first: asked again after each tick until
-    /// a coarse step's boundary; given up after 64 ticks with none, or if
-    /// there is no room even at 10 cm. Whether any was laid down.
-    #[cfg(all(feature = "bodies", feature = "rot"))]
-    fn finish_dying(&mut self) -> bool {
-        let mut laid = false;
-        for (id, waited) in core::mem::take(&mut self.dying) {
-            let died = self.die_now(id);
-            laid |= died.is_ok();
-            if died != Err(fv_body::die::Refused::NoRoom) || self.valley.is_none() { continue }
-            match self.refine_for(id) {
-                Some(true) => laid |= self.die_now(id).is_ok(),
-                None if waited < 64 => self.dying.push((id, waited + 1)),
-                _ => {}
-            }
-        }
-        laid
-    }
-
-    /// Body `id` dies now (see `body_dies`), or the reason it can't.
-    #[cfg(all(feature = "bodies", feature = "rot"))]
-    fn die_now(&mut self, id: u64) -> Result<(), fv_body::die::Refused> {
-        let Some(b) = self.bodies.as_mut() else { return Err(fv_body::die::Refused::NoBody) };
-        // (The valley has them from the start: see `valley::build_in`.)
-        fv_rot::subs::add_to_world(&mut self.sim.world);
-        let d = b.die(id, &mut self.sim)?;
-        let edits = self.edits;
-        let valley = self.valley.is_some();
-        let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
-        // Blood lost before this has waited for rot, as in `advance_rot`. (Before it
-        // takes on the ground, blood and all.)
-        take_blood(b, r, &self.sim);
-        take_dead(r, seen, edits, valley, &self.sim);
-        let cell = |a: &[i64; 3]| [a[0] as usize, a[1] as usize, a[2] as usize];
-        for (a, coat) in d.flesh.iter().zip(&d.coats) {
-            let at = cell(a);
-            r.adopt(&self.sim, at);
-            r.set_coat(at, *coat);
-        }
-        // What their hands held, if it rots (adopt refuses what doesn't).
-        for a in &d.dropped {
-            let at = cell(a);
-            if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); }
-        }
-        // The plants' live soil matter is never rotted (as in advance_rot):
-        // labelled after every adoption, which takes the ground round a body
-        // too (roots in it).
-        #[cfg(feature = "plants")]
-        if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
-        self.edits += 1;
-        // The count from before this edit, as advance_rot keeps it, so the
-        // next tick looks once more for dead matter commands left there.
-        *seen = edits;
-        Ok(())
-    }
 
     /// The living things to draw now, as bytes for the screen
     /// (`crate::living`): bodies and animals as poses, colonies on faces,
@@ -1584,7 +1151,7 @@ impl Sandbox {
         if covers { self.covers_sent = Some(l.covers.clone()) }
         let foliage = self.foliage_sent.as_ref().is_none_or(|s| s.0 != l.foliage || s.1 != l.twigs);
         if foliage { self.foliage_sent = Some((l.foliage.clone(), l.twigs.clone())) }
-        crate::living::encode_with_sky(&l, covers, foliage, Some(&self.sim.sky))
+        crate::living::encode_with_sky(&l, covers, foliage, Some(&self.game.sim.sky))
     }
 
     /// Skip `seconds` ahead for rot and mould (WO22's slow clock): dead
@@ -1595,71 +1162,73 @@ impl Sandbox {
     /// skip steps by it (WO22: past ~50 000, each call's own cost
     /// dominates, so fewer, longer calls). View only.
     #[cfg(feature = "rot")]
-    pub fn rot_cells(&self) -> u32 { self.rot.as_ref().map_or(0, |r| r.0.patches.len() as u32) }
+    pub fn rot_cells(&self) -> u32 { self.game.rot.as_ref().map_or(0, |r| r.0.patches.len() as u32) }
 
+    /// [`Game::plant`]: a seedling's id + 1, 0 where it can't grow, `u32::MAX` if it comes on a tick soon after.
+    #[cfg(feature = "plants")]
+    pub fn plant(&mut self, x: i32, y: i32, z: i32, kind: &str) -> u32 { let k = self.game.plant(x, y, z, kind); self.look_again(); k }
+
+    /// [`Game::grow_days`]: the plants' skip ahead.
+    #[cfg(feature = "plants")]
+    pub fn grow_days(&mut self, days: u32) -> bool {
+        let (game, mut told) = self.told();
+        let went = game.grow_days(days, &mut told);
+        drop(told);
+        self.look_again();
+        went
+    }
+
+    /// [`Game::advance_rot`]: rot and mould's skip ahead.
     #[cfg(feature = "rot")]
     pub fn advance_rot(&mut self, seconds: f64) -> bool {
-        if !(seconds > 0.0) { return false }
-        #[cfg(feature = "bodies")]
-        self.land();
-        self.sim.sync();
-        // The plants' calendar gives the rain, so it starts with rot, and
-        // the two count their days from the same one.
-        #[cfg(feature = "plants")]
-        self.ready_flora();
-        let edits = self.edits;
-        let valley = self.valley.is_some();
-        let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
-        // Blood from before rot started has waited for it. (Before it takes on the
-        // ground, blood and all.)
-        #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_mut() { take_blood(b, r, &self.sim) }
-        take_dead(r, seen, edits, valley, &self.sim);
-        *seen = edits;
-        // Urine from before rot started has waited for it.
-        #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_mut() { take_urine(b, r, &mut self.sim) }
-        // In the valley `advance` first takes ground laid bare (burnt, dug);
-        // take it here instead, so the labelling below covers it too.
-        if valley { r.adopt_laid_bare(&self.sim); }
-        // The plants' live soil matter is never rotted.
-        #[cfg(feature = "plants")]
-        if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
-        let ms = (seconds * 1000.0) as i64;
-        // The plants' weather, day by day: the ground comes to each day's
-        // temperature (not in the valley yet), and its rain falls on what
-        // lies there (WO25's
-        // columns leave it to rot there; the rest of the ground gets the same
-        // days' rain when the plants grow through them). The page skips rot,
-        // then plants, so rot reads on from its own last day, and never lags
-        // behind the plants'.
-        #[cfg(feature = "plants")]
-        if let Some(f) = self.flora.as_ref() {
-            self.rain_day = self.rain_day.max(f.day);
-            while self.rot.as_ref().is_some_and(|r| r.0.days_last() < ms) {
-                // (Lying snow keeps the day's rain and snow till it melts.)
-                let water = self.snow_day(self.rain_day);
-                let (Some(f), Some((r, _))) = (self.flora.as_ref(), self.rot.as_mut()) else { break };
-                let mut d = f.weather_on_day(self.rain_day);
-                if let Some(um) = water { (d.rain_um, d.snow_um) = (um, 0) }
-                r.weather_ahead([d]);
-                self.rain_day += 1;
-            }
-        }
-        if let Some((r, _)) = self.rot.as_mut() { r.advance(&mut self.sim, ms) }
-        self.edits += 1;
-        true
+        let (game, mut told) = self.told();
+        let went = game.advance_rot(seconds, &mut told);
+        drop(told);
+        self.look_again();
+        went
     }
+
+    /// [`Game::place_body`]: a person on the ground under cell (x, y, z). Their id.
+    #[cfg(feature = "bodies")]
+    pub fn place_body(&mut self, x: i32, y: i32, z: i32, plan: &str) -> u32 { self.game.place_body(x, y, z, plan) }
+
+    /// [`Game::place_roe`]: a roe deer living by her own mind, and the date if she is the first. Her id.
+    #[cfg(feature = "lives")]
+    pub fn place_roe(&mut self, x: i32, y: i32, z: i32, seed: u32, day_of_year: u32, second_of_day: u32) -> u32 { self.game.place_roe(x, y, z, seed, day_of_year, second_of_day) }
+
+    /// [`Game::place_animal`]: the page's "animal" tool. Its id, or 0 if it can't be.
+    #[cfg(feature = "lives")]
+    pub fn place_animal(&mut self, x: i32, y: i32, z: i32, kind: &str) -> u32 { self.game.place_animal(x, y, z, kind) }
+
+    /// [`Game::why_no_animal`]: why an animal can't be put at column (x, y), or nothing.
+    #[cfg(feature = "lives")]
+    pub fn why_no_animal(&self, x: i32, y: i32) -> String { self.game.why_no_animal(x, y) }
+
+    /// [`Game::walk_to`]: send the person placed last to cell (x, y).
+    #[cfg(feature = "bodies")]
+    pub fn walk_to(&mut self, x: i32, y: i32, run: bool) -> bool { self.game.walk_to(x, y, run) }
+
+    /// [`Game::body_dies`]: the person placed last dies.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    pub fn body_dies(&mut self) -> bool { self.game.body_dies() }
+
+    /// [`Game::lie_snow`]: lets the snow lie, or stops it.
+    #[cfg(feature = "plants")]
+    pub fn lie_snow(&mut self, on: bool) -> bool { self.game.lie_snow(on) }
+
+    /// [`Game::snow_lying_mm`]: how deep it lies, mm.
+    #[cfg(feature = "plants")]
+    pub fn snow_lying_mm(&self) -> f64 { self.game.snow_lying_mm() }
 
     /// Run `n` ticks. Returns the mean ms per tick.
     pub fn step(&mut self, n: u32) -> f64 {
         #[cfg(feature = "phase-timing")]
-        let before = self.sim.clock.ns;
+        let before = self.game.sim.clock.ns;
         let t0 = now_ms();
-        for _ in 0..n { self.release(); self.tick_once() }
+        for _ in 0..n { self.tick_once() }
         let ms = (now_ms() - t0) / n.max(1) as f64;
         #[cfg(feature = "phase-timing")]
-        for k in 0..PHASES { self.phase_ms[k] = (self.sim.clock.ns[k] - before[k]) as f64 / 1e6 / n.max(1) as f64 }
+        for k in 0..PHASES { self.phase_ms[k] = (self.game.sim.clock.ns[k] - before[k]) as f64 / 1e6 / n.max(1) as f64 }
         ms
     }
 
@@ -1683,36 +1252,36 @@ impl Sandbox {
     fn digest_parts(&self) -> String {
         let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x0100_0000_01b3));
         #[allow(unused_mut)]
-        let mut s = format!("world {} own {}", crate::hex(self.sim.hash()), crate::hex(fnv(&self.own_state())));
+        let mut s = format!("world {} own {}", crate::hex(self.game.sim.hash()), crate::hex(fnv(&self.own_state())));
         #[cfg(feature = "bodies")]
-        s.push_str(&format!(" bodies {}", crate::hex(self.bodies.as_ref().map_or(0, |b| b.digest()))));
+        s.push_str(&format!(" bodies {}", crate::hex(self.game.bodies.as_ref().map_or(0, |b| b.digest()))));
         #[cfg(feature = "plants")]
-        s.push_str(&format!(" plants {}", crate::hex(self.flora.as_ref().map_or(0, |f| f.digest()))));
+        s.push_str(&format!(" plants {}", crate::hex(self.game.flora.as_ref().map_or(0, |f| f.digest()))));
         #[cfg(feature = "rot")]
-        s.push_str(&format!(" rot {}", crate::hex(self.rot.as_ref().map_or(0, |(r, _)| r.digest()))));
+        s.push_str(&format!(" rot {}", crate::hex(self.game.rot.as_ref().map_or(0, |(r, _)| r.digest()))));
         s
     }
 
     /// The costly part of the stats, as JSON fields (with the cells alight).
     fn books_json(&self) -> String {
-        let t = self.sim.totals();
-        let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
+        let t = self.game.sim.totals();
+        let imp = self.game.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
         format!(
             "\"books_tick\":{},\"lit\":{},\"hash\":\"{}\",\"digest\":\"{}\",\"digest_parts\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
-            self.sim.world.tick, self.sim.world.cells.iter().filter(|c| c.lit).count(), crate::hex(self.sim.hash()), crate::hex(self.digest()), self.digest_parts(), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
+            self.game.sim.world.tick, self.game.sim.world.cells.iter().filter(|c| c.lit).count(), crate::hex(self.game.sim.hash()), crate::hex(self.digest()), self.digest_parts(), self.game.sim.books.energy_gap(&t), self.game.sim.books.mass_gap(&t),
             match imp { Some(s) => format!("{:?}", s), None => "null".into() },
         )
     }
 
     fn stats_with(&self, books: &str) -> String {
-        let w = &self.sim.world;
+        let w = &self.game.sim.world;
         let (awake, levels) = match self.valley.as_deref() {
             Some(v) => {
-                let (f, c, n) = v.counts(&self.sim);
+                let (f, c, n) = v.counts(&self.game.sim);
                 // The running limits (fv-core `levels::Limits`): "held" while
                 // the fire waits at its edge, "coarser" from 75 % of a count.
-                let limit = self.sim.levels.as_deref().map_or("", |l| if l.held_by_limit() { "held" } else if l.limit_now >= fv_core::levels::LimitNow::Coarser { "coarser" } else { "" });
-                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{},\"unsummarised\":{},\"limit\":\"{limit}\"}}", v.pending.len(), v.unsummarised()))
+                let limit = self.game.sim.levels.as_deref().map_or("", |l| if l.held_by_limit() { "held" } else if l.limit_now >= fv_core::levels::LimitNow::Coarser { "coarser" } else { "" });
+                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{},\"unsummarised\":{},\"limit\":\"{limit}\"}}", self.game.waiting.len(), v.unsummarised()))
             }
             None => ((0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS, "null".into()),
         };
@@ -1721,18 +1290,18 @@ impl Sandbox {
         format!(
             "{{\"tick\":{},{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"levels\":{},\"phases\":{{{}}}}}",
             w.tick, books,
-            awake, w.cells.len(), self.sim.bodies.pieces.len(), self.sim.bodies.in_flight(), self.edits, levels, phases.join(","),
+            awake, w.cells.len(), self.game.sim.bodies.pieces.len(), self.game.sim.bodies.in_flight(), self.game.edits, levels, phases.join(","),
         )
     }
 
     /// This tick's view in the compact form ([`view_wire`]).
     pub fn view(&mut self) -> Vec<u8> {
-        self.sim.sync();
+        self.game.sim.sync();
         if let Some(valley) = self.valley.as_mut() {
-            let (v, patch) = valley.view(&self.sim);
-            return crate::valley::encode(&self.sim.world, valley.nb, &v, patch.as_ref(), valley.far_blend());
+            let (v, patch) = valley.view(&self.game.sim);
+            return crate::valley::encode(&self.game.sim.world, valley.nb, &v, patch.as_ref(), valley.far_blend());
         }
-        let v = self.viewer.view_sim(&self.sim);
+        let v = self.viewer.view_sim(&self.game.sim);
         view_wire::encode(&v)
     }
 }
@@ -1756,86 +1325,6 @@ pub(crate) fn now_ms() -> f64 {
     }
 }
 
-/// Rot takes the dead matter it doesn't have yet. In a box, every cell
-/// that is surely dead, once per edit. In the valley, only when rot starts,
-/// and only the ground's top layer (WO22's `adopt_surface`): the soil deeper
-/// down is taken as steady, and a scan of the whole valley costs a quarter
-/// of a second; later dead matter there is adopted where it's made: a
-/// body's flesh at its death, a tool's edit on the tick after it lands
-/// (`rot_edits`).
-#[cfg(feature = "rot")]
-fn take_dead(r: &mut fv_rot::Rot, seen: &u64, edits: u64, valley: bool, sim: &Sim) {
-    if valley { if *seen == u64::MAX { r.adopt_surface(sim); } }
-    else if *seen != edits { adopt_new(r, sim) }
-}
-
-/// Tells rot of the blood that has gone into the ground since the last time, so it
-/// rots as blood and not as old grass. (Where nothing rots, on stone, there is
-/// nothing to tell.)
-#[cfg(all(feature = "bodies", feature = "rot"))]
-fn take_blood(bodies: &mut fv_body::Bodies, r: &mut fv_rot::Rot, sim: &Sim) {
-    for b in std::mem::take(&mut bodies.bloodied) { if b.volatile > 0 { r.add_soft(sim, b.at.map(|v| v as usize), b.volatile); } }
-}
-
-/// Hands rot the urine people and animals have let go since the last time:
-/// its urea feeds the soil it went into. What rot can't take now (soil too
-/// dry) stays in the list, which is saved, and is offered
-/// again next time.
-#[cfg(all(feature = "bodies", feature = "rot"))]
-fn take_urine(bodies: &mut fv_body::Bodies, r: &mut fv_rot::Rot, sim: &mut Sim) {
-    bodies.wetted.retain(|u| u.urea > 0 && r.add_urea(sim, u.at.map(|v| v as usize), u.urea).is_none());
-}
-
-/// Start rotting the dead matter rot doesn't track yet (as
-/// `Rot::adopt_all`, without restarting what's already rotting).
-#[cfg(feature = "rot")]
-fn adopt_new(r: &mut fv_rot::Rot, sim: &Sim) {
-    let w = &sim.world;
-    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-        let at = [x, y, z];
-        if !r.patches.contains_key(&at) && fv_rot::Rot::dead_for_sure(sim, at) { r.adopt(sim, at); }
-    }}}
-}
-
-/// The sandbox's flora: seeded from the world, starting in spring (day 100).
-/// On real weather: it begins on 11 April 1962, and that first winter is the
-/// hard one of 1962-63. Set for play-testing (WO25's advice): light is
-/// measured for fewer ticks, so a skipped season takes seconds.
-#[cfg(feature = "plants")]
-fn new_flora(sim: &Sim) -> fv_plants::flora::Flora {
-    let mut f = fv_plants::flora::Flora::new(sim, sim.world.seed, 100);
-    f.climate = fv_plants::calendar::Climate::lyneham();
-    f.light_ticks = 4;
-    f
-}
-
-/// Tells rot the plants' live matter (`Rot::set_live`): roots, reserves
-/// and seed in the soil, and the live share of each grass cell; 0 for cells
-/// live last time and not now (dead roots and grass become litter). As
-/// fv-rot's own plants test hands it over.
-#[cfg(all(feature = "plants", feature = "rot"))]
-fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &Sim, last: &mut std::collections::BTreeMap<[usize; 3], i64>) {
-    // The live tissue's volatile part, exact for each tissue (WO25's
-    // figures, b356f5c), which is what rot holds as live.
-    let mut now: std::collections::BTreeMap<_, _> = flora.live_soil_volatile(sim).into_iter().collect();
-    // Standing grass too (WO22, e73e637): rot keeps its live share and
-    // rots the dead rest; a grass cell no longer live gets 0 (all dead).
-    for (at, _) in flora.grass_cells(sim) { if let Some(v) = flora.grass_volatile_at(sim, at) { now.insert(at, v); } }
-    // On two levels only the cells rot already tracks are labelled: a label
-    // adopts a cell, and the whole meadow's living soil adopted is slow and
-    // wrong (WO22: rot tracks dead things and the ground round them there).
-    // So every path that adopts calls this after its adoptions: advance_rot
-    // (after taking ground laid bare), a death, grow_days (after dead wood)
-    // and a tick that adopted a tool's edit.
-    if sim.levels.is_some() { now.retain(|at, _| rot.patches.contains_key(at)) }
-    for c in last.keys() { if !now.contains_key(c) { rot.set_live_volatile(*c, 0, sim) } }
-    for (&c, &v) in &now { rot.set_live_volatile(c, v, sim) }
-    // Humus rots slower under living plants. Looked at afresh only as they grow
-    // (`grow_days`): it takes 27 ms in the 50 m valley.
-    if !rot.knows_cover() { rot.set_covered(flora.covered_columns(sim)) }
-    *last = now;
-}
-
 #[cfg(test)]
 mod review_tests {
     use super::*;
@@ -1848,7 +1337,7 @@ mod review_tests {
     /// local one, saying why; the page's own reads on both.
     #[test]
     fn a_valley_flag_on_a_world_that_isnt_that_valley_is_refused() {
-        let s = |mut s: Sandbox, args: Option<(u32, u64, i64)>| { s.valley_args = args; s.save_bytes().unwrap() };
+        let s = |mut s: Sandbox, args: Option<(u32, u64, i64)>| { s.game.place = args.map(|(m, seed, dry)| fv_game::valley::make(m, seed, dry).1); s.save_bytes().unwrap() };
         let whole = s(Sandbox::from_sim(Sim::new(flat(16, 16, 16, 1), Sky::afternoon())), Some((8, 7, 1_000)));
         let bigger = s(Sandbox::generated_in(32, 7, 1_000).ok().unwrap(), Some((8, 7, 1_000)));
         let smaller = s(Sandbox::generated_in(8, 7, 1_000).ok().unwrap(), Some((24, 7, 1_000)));
@@ -1931,18 +1420,8 @@ mod engine_peer_tests {
     }
 }
 
-/// For native tools (fv-soak's nightly speed check), not the page.
 #[cfg(feature = "bodies")]
 impl Sandbox {
-    /// A body of `build` on the ground under cell (x, y, z), put in
-    /// `posture` if given (a deer bedded, a person sitting). Its id.
-    pub fn place_build(&mut self, x: i64, y: i64, z: i64, build: fv_body::body::Build, posture: Option<fv_body::wild::Posture>) -> u64 {
-        self.sim.sync();
-        let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
-        let id = b.place(x, y, z, build, &self.sim.world);
-        if let Some(p) = posture { b.act(id, fv_body::Act::Posture(p), &mut self.sim); }
-        self.last_body = Some(id);
-        self.edits += 1;
-        id
-    }
+    /// [`Game::place_build`] (fv-soak's nightly speed check, not the page).
+    pub fn place_build(&mut self, x: i64, y: i64, z: i64, build: fv_body::body::Build, posture: Option<fv_body::wild::Posture>) -> u64 { self.game.place_build(x, y, z, build, posture) }
 }

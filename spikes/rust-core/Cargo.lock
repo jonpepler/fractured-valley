@@ -349,6 +349,17 @@ name = "fv-draw"
 version = "0.0.0"
 
 [[package]]
+name = "fv-game"
+version = "0.0.0"
+dependencies = [
+ "fv-body",
+ "fv-core",
+ "fv-lives",
+ "fv-plants",
+ "fv-rot",
+]
+
+[[package]]
 name = "fv-gpu"
 version = "0.0.0"
 dependencies = [
@@ -494,6 +505,7 @@ dependencies = [
  "fv-body",
  "fv-core",
  "fv-draw",
+ "fv-game",
  "fv-lives",
  "fv-mind-lab",
  "fv-plants",

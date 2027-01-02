@@ -1,7 +1,7 @@
-//! Lying snow in the sandbox (`fv_core::snow`): the layer's clock, which gives it
+//! Lying snow in the game (`fv_core::snow`): the layer's clock, which gives it
 //! the plants' weather in 3-hour blocks, and hands on what reaches the ground.
 //!
-//! **Off** until [`Sandbox::lie_snow`]: a world without it saves, hashes and grows
+//! **Off** until [`Game::lie_snow`]: a world without it saves, hashes and grows
 //! as before. **Which day it is** is the plants' calendar's: skipping days for rot or
 //! for plants takes the layer through them, whichever comes first, once each; in
 //! play it takes the next block every three hours of the world's own time
@@ -19,7 +19,7 @@
 //! Ground dug or flooded in play is seen at the next block. Meltwater comes to
 //! the soil at the air's temperature, not 0 °C, as rain does.
 
-use crate::sandbox::Sandbox;
+use crate::Game;
 use fv_core::snow::{Block, Snow};
 use fv_core::substance::FACE_MM2;
 use fv_core::tables::tables;
@@ -28,10 +28,9 @@ use fv_plants::calendar::{Climate, DAYS_PER_YEAR, LAT_UDEG};
 use fv_plants::flora::Flora;
 use fv_plants::planet::blocks;
 use std::collections::BTreeMap;
-use wasm_bindgen::prelude::*;
 
 /// This clock's entry in a save (`Sim::ext`), beside the layer's own section.
-pub(crate) const TAG: u32 = u32::from_le_bytes(*b"SNWC");
+pub const TAG: u32 = u32::from_le_bytes(*b"SNWC");
 const VERSION: u8 = 1;
 /// More water than can reach a face in a day, µm: ten times the deepest pack's.
 const MOST_DAY_UM: i64 = 1_000_000_000;
@@ -48,7 +47,7 @@ pub const WIND_MM_S: i64 = fv_plants::water::WIND_MM_S * 1_000 / 748;
 
 /// Where the layer has got to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Clock {
+pub struct Clock {
     /// The next block it takes, counted from the calendar's first day.
     next: u64,
     /// What reached the ground since the day began, µg on a face, with what was left
@@ -83,11 +82,11 @@ pub fn weather(f: &Flora, day: u64) -> [Block; blocks::PER_DAY] {
     })
 }
 
-/// Whether [`Sandbox::snow_clock_bytes`]'s bytes read, or why not (tests).
+/// Whether [`Game::snow_clock_bytes`]'s bytes read, or why not (tests).
 pub fn clock_reads(b: &[u8]) -> Result<(), String> { Clock::read(b).map(|_| ()) }
 
 impl Clock {
-    pub(crate) fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         let mut o = vec![VERSION];
         o.extend_from_slice(&self.next.to_le_bytes());
         o.extend_from_slice(&self.ground.to_le_bytes());
@@ -97,7 +96,7 @@ impl Clock {
     }
 
     /// [`Clock::bytes`], or why not: never panics, whatever the bytes.
-    pub(crate) fn read(b: &[u8]) -> Result<Clock, String> {
+    pub fn read(b: &[u8]) -> Result<Clock, String> {
         const HEAD: usize = 1 + 8 + 8 + 4;
         if b.len() < HEAD || b[0] != VERSION { return Err("a snow clock cut short, or of another version".into()) }
         let u64_ = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
@@ -113,8 +112,7 @@ impl Clock {
     }
 }
 
-#[wasm_bindgen]
-impl Sandbox {
+impl Game {
     /// Lets the snow lie, from the plants' day on, or (`on` false) takes what lies back
     /// into the climate's store and stops. Between ticks, from a button. False if
     /// nothing changed.
@@ -126,7 +124,7 @@ impl Sandbox {
             let day = self.flora.as_ref().map_or(0, |f| f.day);
             // (Rot may have had some days' rain already: those stay as they were.)
             #[cfg(feature = "rot")]
-            let day = if self.rot.is_some() { day.max(self.rain_day()) } else { day };
+            let day = if self.rot.is_some() { day.max(self.rain_day) } else { day };
             self.snow = Some(Clock { next: day * PER_DAY, ..Clock::default() });
             self.sim.snow = Some(Box::new(Snow::over(&self.sim.world)));
         } else {
@@ -144,7 +142,7 @@ impl Sandbox {
     }
 }
 
-impl Sandbox {
+impl Game {
     /// The lying snow (none: off, the default).
     pub fn lying_snow(&self) -> Option<&Snow> { self.sim.snow.as_deref() }
 
@@ -157,13 +155,13 @@ impl Sandbox {
 
     /// Whether the clock has come as far as day `day` (it always has, for the plants' and
     /// rot's days: a save that says otherwise would have it step for ever).
-    pub(crate) fn snow_reached(&self, day: u64) -> bool { self.snow.as_ref().is_none_or(|c| c.next / PER_DAY >= day) }
+    pub fn snow_reached(&self, day: u64) -> bool { self.snow.as_ref().is_none_or(|c| c.next / PER_DAY >= day) }
 
     /// The clock's bytes in a save (tests).
     pub fn snow_clock_bytes(&self) -> Vec<u8> { self.snow.as_ref().map_or_else(Vec::new, |c| c.bytes()) }
 
     /// Takes the layer up to the calendar's block `end`.
-    pub(crate) fn snow_to(&mut self, end: u64) {
+    pub fn snow_to(&mut self, end: u64) {
         let (Some(c), Some(f)) = (self.snow.as_mut(), self.flora.as_ref()) else { return };
         if c.next >= end { return }
         self.sim.sync();
@@ -190,13 +188,13 @@ impl Sandbox {
     /// The layer taken through day `day`, and the water that reached the ground on
     /// it, µm, in place of its rain and snow: none with the layer off, or for a day
     /// from before it was on.
-    pub(crate) fn snow_day(&mut self, day: u64) -> Option<i64> {
+    pub fn snow_day(&mut self, day: u64) -> Option<i64> {
         self.lie_through(day);
         self.snow.as_ref()?.days.get(&day).copied()
     }
 
     /// In play: the next block, every three hours of ticks.
-    pub(crate) fn snow_tick(&mut self) {
+    pub fn snow_tick(&mut self) {
         if self.sim.world.tick % TICKS_PER_BLOCK != 0 { return }
         if let Some(c) = &self.snow { self.snow_to(c.next + 1) }
     }

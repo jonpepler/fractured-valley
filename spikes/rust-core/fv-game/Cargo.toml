@@ -1,0 +1,20 @@
+[package]
+name = "fv-game"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike (WO35): the whole game's tick, edits and skips ahead in one place, for the page, the soak, films and tests alike; no browser code in it"
+
+[features]
+default = []
+bodies = ["dep:fv-body"]
+rot = ["dep:fv-rot"]
+plants = ["dep:fv-plants"]
+lives = ["bodies", "dep:fv-lives"]
+
+[dependencies]
+fv-core = { path = "../fv-core", default-features = false }
+fv-body = { path = "../fv-body", optional = true }
+fv-lives = { path = "../fv-lives", optional = true }
+fv-rot = { path = "../fv-rot", optional = true }
+fv-plants = { path = "../fv-plants", optional = true }

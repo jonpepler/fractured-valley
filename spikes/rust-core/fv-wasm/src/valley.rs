@@ -347,8 +347,6 @@ pub struct Valley {
     shadows: Vec<u32>,
     shadows_for: [i32; 2],
     swept: [[f32; 3]; 2],
-    /// Edits waiting for their brick to be refined.
-    pub pending: Vec<Command>,
     /// The id drawn for open water (one past the substance table).
     pub water: u8,
     /// Milliseconds a view may spend working through the valley.
@@ -435,42 +433,13 @@ pub fn build(metres: u32, seed: u64) -> (Sim, Valley) { build_in(metres, seed, G
 /// [`build`] in a season `dryness` per mille dry (`gen::Params::dryness`:
 /// 1 000 the height of a dry season, the default; 0 a wet one).
 pub fn build_in(metres: u32, seed: u64, dryness: i64) -> (Sim, Valley) {
-    let g = Generator::new(seed, GenParams { dryness, ..GenParams::default() });
-    // (Metres to whole bricks, by the cell's size; the generator's own
-    // places, its valley and row 160, stay in its cells, as gen.rs has them.)
-    let brick_mm = fv_core::substance::CELL_MM as usize * B;
-    let n = ((metres as usize * 1_000).div_ceil(brick_mm)).max(4) as i32;
-    let (cx, cy) = ((g.params().valley_x / B as i64) as i32, 160 / B as i32);
-    let (x0, y0) = (cx - n / 2, cy - n / 2);
-    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-    let mut spans = Vec::with_capacity((n * n) as usize);
-    for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); spans.push((a, b)); lo = lo.min(a); hi = hi.max(b) } }
-    let size = [n as usize, n as usize, (hi - lo + 3) as usize];
-    #[allow(unused_mut)]
-    let mut w = g.pool(Edits::new(), [x0, y0, lo], size, (g.params().floor_z / B as i64) as i32);
-    // Rot's own substances (flesh, food) join the table now, before the
-    // view's water takes the next id: added later, they would take water's.
-    #[cfg(feature = "rot")]
-    fv_rot::subs::add_to_world(&mut w);
-    let water = w.subs.len() as u8;
-    let mut sim = Sim::new(w, Sky::afternoon());
-    sim.enable_levels_gen(fv_core::levels::Params::default(), &[]);
-    // The drawing starts on the simulation's own sky (and follows it: it's
-    // read again at every view and fill).
-    let sky = sim.sky;
-    let span: Vec<(i32, i32)> = spans.into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
-    let top = ((hi - lo + 1) as i64 + 1) * B as i64;
-    let v = Valley::empty(size, span, top, [n / 2, n / 2], water, sky);
+    let (sim, place) = fv_game::valley::make(metres, seed, dryness);
+    let v = Valley::of(&sim, &place);
     (sim, v)
 }
+pub use fv_game::valley::{fine, key_of};
 
-/// Is box brick `k` at 10 cm now?
-pub fn fine(sim: &Sim, k: [i32; 3]) -> bool {
-    match sim.levels.as_deref() { Some(l) => !l.is_coarse_key(k), None => true }
-}
 
-/// The brick key of a cell.
-pub fn key_of(x: u16, y: u16, z: u16) -> [i32; 3] { [(x as usize / B) as i32, (y as usize / B) as i32, (z as usize / B) as i32] }
 
 /// What the 64 cells of each eighth of a brick look like from afar: its
 /// kind from its bulk (solid if half its cells are; a tuft if a quarter of
@@ -520,6 +489,13 @@ fn open_faces(code: &dyn Fn(i64, i64, i64) -> Code, x: i64, y: i64, z: i64) -> u
 }
 
 impl Valley {
+    /// How the valley at `place` is drawn, from the start. It starts on the simulation's own
+    /// sky, and follows it: it's read again at every view and fill.
+    pub fn of(sim: &Sim, place: &fv_game::valley::Place) -> Valley {
+        // (The view's water takes the id after the last substance.)
+        Valley::empty(place.size, place.span.clone(), place.top, [place.size[0] as i32 / 2, place.size[1] as i32 / 2], sim.world.subs.len() as u8, sim.sky)
+    }
+
     fn empty(nb: [usize; 3], span: Vec<(i32, i32)>, top: i64, focus: [i32; 2], water: u8, sky: Sky) -> Valley {
         let bricks = nb[0] * nb[1] * nb[2];
         let src = (0..bricks).map(|b| {
@@ -531,7 +507,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true, touched: BTreeSet::new(), dirty_q: Vec::new(), dirty_for: ([i32::MIN; 2], 0),
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), near: Default::default(), near_stale: BTreeSet::new(), near_first: std::cell::Cell::new(NEAR_FIRST_PER_VIEW), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), near: Default::default(), near_stale: BTreeSet::new(), near_first: std::cell::Cell::new(NEAR_FIRST_PER_VIEW), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }

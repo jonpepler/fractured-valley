@@ -34,7 +34,7 @@ pub mod sandbox;
 #[cfg(feature = "sound")]
 pub mod sound;
 #[cfg(feature = "plants")]
-pub mod snow;
+pub use fv_game::snow;
 pub mod valley;
 
 // ---------------------------------------------------------------------------
