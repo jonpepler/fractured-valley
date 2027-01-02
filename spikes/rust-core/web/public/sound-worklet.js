@@ -926,6 +926,7 @@ class Processor extends AudioWorkletProcessor {
     this.asked = 1 // the speed the player chose
     this.singles = 1 // how much of what is over in a moment is played (see FASTEST)
     this.packets = 0
+    this.fireVoices = 0
     this.bytes = 0
     this.processed = 0
     this.rms = 0
@@ -951,6 +952,9 @@ class Processor extends AudioWorkletProcessor {
           dx: v.getInt16(p + 4, true), dy: v.getInt16(p + 6, true), dz: v.getInt16(p + 8, true),
           place: v.getUint16(p + 10, true) * 10 / TICK_US, delayUs: Math.max(v.getUint32(p + 12, true) - v.getUint16(p + 10, true) * 10, 0), seed: v.getUint32(p + 16, true), bands, strike: null, how: null, sung: null, around: null,
         })
+        // Fire's own voices (roar, crackle) heard so far: the page's tests
+        // check the fire is heard, not merely some sound (bug 192).
+        if (voices[voices.length - 1].kind <= 1) this.fireVoices++
         const flags = v.getUint8(p + 2), struck = (flags & 4) !== 0, words = (v.getUint8(p + 3) & 1) !== 0, mumbled = (v.getUint8(p + 3) & 2) !== 0, around = (v.getUint8(p + 3) & 4) !== 0
         p += 52
         // Cut short, or not one of ours: neither this voice nor what follows can be read.
@@ -1209,7 +1213,7 @@ class Processor extends AudioWorkletProcessor {
     const L = outputs[0][0], R = outputs[0][1] ?? outputs[0][0]
     const ease = 1 / this.perTick
     const step = 100 / sampleRate // full to silent in 10 ms
-    let sq = 0
+    let sq = 0, heard = 0
     // The world's clock goes on with the ticks that have come.
     const still = this.paused || this.busy, held = this.held()
     const pace = this.go(this.clock.go(L.length / sampleRate, held, still), L.length)
@@ -1322,14 +1326,18 @@ class Processor extends AudioWorkletProcessor {
       L[i] = soft(l * this.playing)
       R[i] = soft(r * this.playing)
       sq += L[i] * L[i] + R[i] * R[i]
+      heard += l * l + r * r
     }
     // (Nothing said for a fifth of a second: they are forgotten, until they are heard again.)
     if (this.singers.length) this.singers = this.singers.filter(v => v.dry < 4 || v.said.some(l => v.left(l) > 0))
     this.processed += L.length
-    this.quiet = sq === 0
+    // Nothing sounding, whatever the volume: muted, the sound still goes on
+    // underneath, and an unmute must ramp up over it, not jump (bug 189's
+    // click check, 2 Jan: a 0-to-full jump at the unmute).
+    this.quiet = heard === 0
     this.rms = Math.sqrt(sq / (2 * L.length))
     // A heartbeat for the page (and its tests): frames done and the block's level.
-    if ((this.processed % (this.perTick * 4)) < L.length) this.port.postMessage({ type: this.warming ? 'warm' : 'level', processed: this.processed, rms: this.rms, queued: this.queue.length, packets: this.packets, bytes: this.bytes })
+    if ((this.processed % (this.perTick * 4)) < L.length) this.port.postMessage({ type: this.warming ? 'warm' : 'level', processed: this.processed, rms: this.rms, queued: this.queue.length, packets: this.packets, bytes: this.bytes, fire: this.fireVoices })
     return true
   }
 }

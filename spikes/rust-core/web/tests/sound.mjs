@@ -4,7 +4,7 @@
 // started by a click, packets flow once a fire burns, the worklet renders
 // them (frames advance, the level is not zero), and off again stops the
 // packets. What the sound node plays is recorded on its way to the speakers
-// (WAV=out.wav keeps it) and checked for clicks and growing delay. The DSP itself is checked without a browser by
+// (WAV=out.wav keeps it) and checked for gaps, silence while muted and growing delay; clicks are checked in tests/sound-worklet-node.mjs, on a roar with no pops. The DSP itself is checked without a browser by
 // tests/sound-worklet-node.mjs.
 import { writeFileSync } from 'node:fs'
 import { pw, serve } from './lib.mjs'
@@ -79,8 +79,13 @@ try {
   // Light a fire in the middle: packets and rendered frames follow.
   const box = await page.locator('#screen').boundingBox()
   const mid = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  // Kindling (substance 10), which catches: a block of wood here never did,
+  // and the torch lit the grass, whose fire was out before the zoom (bug 192).
   await page.click('button[data-tool="place"]')
+  await page.selectOption('#substance', '10')
   await page.mouse.click(mid.x, mid.y)
+  // Time for the block to be in the world before the torch meets it.
+  await page.waitForTimeout(1500)
   await page.click('button[data-tool="ignite"]')
   await page.mouse.move(mid.x, mid.y)
   await page.mouse.down()
@@ -93,7 +98,7 @@ try {
   // The fire is audible: some rendered block in the next seconds is not silent.
   let heard = 0
   for (let k = 0; k < 100 && !heard; k++) { heard = (await sound()).rms; await page.waitForTimeout(100) }
-  check(heard > 0, `the fire is heard (block rms ${heard})`)
+  check(heard > 0 && (await sound()).fire > 0, `the fire is heard (block rms ${heard}, ${(await sound()).fire} of the fire's own voices)`)
 
   // No growing delay: the ticks waiting to be played stay few.
   let queued = 0
@@ -113,6 +118,7 @@ try {
   const loudness = async () => { let e = 0; await page.waitForTimeout(700); for (let k = 0; k < 15; k++) { e += (await sound()).rms ** 2; await page.waitForTimeout(100) } return Math.sqrt(e / 15) }
   const zoom = async (button, times) => { for (let k = 0; k < times; k++) await page.evaluate(b => document.querySelector(b).click(), button) }
   await zoom('#zoomIn', 15)
+  const fireBefore = (await sound()).fire
   const pairs = []
   for (let k = 0; k < 6; k++) {
     const near = await loudness()
@@ -121,15 +127,22 @@ try {
     await zoom('#zoomIn', 9)
     if (near > 0 || out > 0) pairs.push(out > 0 ? near / out : Infinity)
   }
+  const fireAfter = (await sound()).fire
+  check(fireAfter > fireBefore, `the fire still burns through the pairs (${fireAfter - fireBefore} of its voices meanwhile)`)
   const middle = [...pairs].sort((a, b) => a - b)[Math.floor(pairs.length / 2)]
   check(pairs.length >= 4 && middle >= 2, `zoomed in is louder (near over out, pair by pair: ${pairs.map(r => r.toPrecision(2)).join(', ')}; middle ${middle?.toPrecision(2)}, at least 2)`)
 
   // Volume at 0 mutes.
+  // Where the recording was when the mute and the unmute went (a recorded
+  // block is 4096 frames, about 0.09 s, so this is to within one).
+  const frames = () => page.evaluate(() => window.recorded.blocks.length * 4096)
+  const mutedAt = await frames()
   await page.locator('#volume').fill('0')
   await page.waitForTimeout(600)
   let muted = Infinity
   for (let k = 0; k < 10; k++) { muted = Math.min(muted, (await sound()).rms); await page.waitForTimeout(100) }
   check(muted === 0, `volume 0 mutes (rms ${muted})`)
+  const unmutedAt = await frames()
   await page.locator('#volume').fill('60')
 
   // Off again: the packets stop.
@@ -154,10 +167,16 @@ try {
   })
   const pcm = new Float32Array(new Uint8Array(Buffer.from(b64, 'base64')).buffer)
   if (process.env.WAV) writeWav(process.env.WAV, rate, pcm)
-  const clicks = clicksIn(pcm, rate)
   const gaps = gapsIn(pcm, rate)
   check(gaps.length === 0, `no gaps in the sound (${gaps.slice(0, 5).map(g => `${g.toFixed(3)} s`).join(', ') || 'none'})`)
-  check(pcm.length > 0 && clicks.length === 0, `no clicks in ${(pcm.length / 2 / rate).toFixed(1)} s of sound (${clicks.slice(0, 5).map(c => `${c.at.toFixed(3)} s: ${c.jump.toFixed(4)}`).join(', ') || 'none'})`)
+  // Muted, silence: every sample from a block and 0.05 s after the mute to
+  // the unmute is 0 (so no jump while muted either). Clicks themselves are
+  // checked in tests/sound-worklet-node.mjs on a roar with no pops: here the
+  // fire's own pops, real sounds, can't be told from clicks (bug 189, 2 Jan).
+  const quietFrom = mutedAt + 4096 + Math.round(0.05 * rate), quietTo = Math.min(unmutedAt, pcm.length / 2)
+  let loudest = 0
+  for (let i = quietFrom; i < quietTo; i++) loudest = Math.max(loudest, Math.abs(pcm[2 * i]), Math.abs(pcm[2 * i + 1]))
+  check(quietTo > quietFrom && loudest === 0, `silence while muted (${((quietTo - quietFrom) / rate).toFixed(2)} s from 0.05 s after the mute, largest sample ${loudest})`)
 } catch (e) {
   check(false, String(e))
 }
@@ -170,21 +189,6 @@ function gapsIn(pcm, rate) {
     const silent = pcm[2 * i] === 0 && pcm[2 * i + 1] === 0
     if (silent && from < 0) from = i
     else if (!silent && from >= 0) { if (from > 1 && i - from > rate * 0.0015 && i - from < rate * 0.1) out.push(from / rate); from = -1 }
-  }
-  return out
-}
-
-/** Where the left channel jumps, sample to sample, over 12 times what it
- * does in the 5 ms before and after. */
-function clicksIn(pcm, rate) {
-  const n = pcm.length / 2, w = Math.round(rate / 200), out = []
-  const step = i => Math.abs(pcm[2 * i] - pcm[2 * i - 2])
-  let sum = 0
-  for (let i = 1; i <= 2 * w && i < n; i++) sum += step(i)
-  for (let i = w + 1; i + w < n; i++) {
-    sum += step(i + w) - step(i - w)
-    const jump = step(i)
-    if (jump > 1e-3 && jump > 12 * (sum - jump) / (2 * w - 1)) out.push({ at: i / rate, jump })
   }
   return out
 }

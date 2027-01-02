@@ -508,4 +508,93 @@ for (const [kind, how, what] of [[12, [20, 0], 'wings'], [11, [2000, 20000], 'le
   check(same(twelve) && !same(seven), `of twelve who talk at once the eight loudest are heard`)
 }
 
+// 10. No clicks on a roar with no pops (bug 189's click check, moved here from
+// tests/sound.mjs, where a real fire's pops can't be told from clicks). A
+// roar with nothing else in it, played once left alone and once while the
+// player mutes and unmutes, zooms out and in (its bands down and up by the
+// 3 times in loudness the page measured near over out), pauses and plays,
+// and while the packets stop for a moment and come back. The largest step
+// between two samples may not pass the one the same roar takes left alone,
+// by more than a margin.
+{
+  const TICK = sampleRate / 20 / 128 // blocks a tick
+  // A fire's roar is low (fv-sound: "low and broad"): its energy in the three
+  // lowest bands, so that its own steps sample to sample are small and a
+  // click stands out (spread over all eight it is white noise, whose steps
+  // are as big as its peaks, and no click could show).
+  const level = 10_000_000 / 3 / 16 // a quarter of section 1's loudness, near a small fire
+  const voice = scale => ({ kind: 0, seed: 77, bands: Array.from({ length: BANDS }, (_, b) => (b < 3 ? level * scale : 0)) })
+  // `plan(t)` says what happens at tick t: the voice's scale (or null for no
+  // packet), and what the player does before it.
+  const play = plan => {
+    const q = new made[0].cls()
+    q.port.onmessage({ data: { type: 'turns', turns: 0 } })
+    const x = []
+    let due = 0
+    for (let t = 0; t < 260; t++) {
+      const { scale = 1, act } = plan(t) ?? {}
+      if (act) q.port.onmessage({ data: act })
+      if (scale !== null) q.port.onmessage({ data: { type: 'packets', buf: packet(1000 + t, [voice(scale)]) } })
+      due += TICK
+      for (; due >= 1; due--) { const L = new Float32Array(128); q.process([], [[L, new Float32Array(128)]]); x.push(...L) }
+    }
+    return x
+  }
+  const from = Math.round(40 * TICK * 128) // after the roar has come up
+  const largest = x => { let m = 0; for (let i = from + 1; i < x.length; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m }
+  const alone = play(() => ({}))
+  const own = largest(alone)
+  const ZOOM = 9 // power, for 3 times in loudness
+  const moved = play(t => {
+    if (t === 60) return { act: { type: 'volume', v: 0 } }
+    if (t === 80) return { act: { type: 'volume', v: 1 } }
+    if (t >= 100 && t < 130) return { scale: 1 / ZOOM }
+    if (t === 150) return { act: { type: 'paused', paused: true }, scale: null }
+    if (t > 150 && t < 170) return { scale: null }
+    if (t === 170) return { act: { type: 'paused', paused: false } }
+    if (t >= 200 && t < 206) return { scale: null } // the queue runs dry, not paused
+    return {}
+  })
+  const at = t => Math.round(t * TICK * 128)
+  const most = largest(moved)
+  if (process.env.WHERE) { for (let t = 40; t < 260; t += 5) { let m = 0; for (let i = Math.max(at(t), 1); i < Math.min(at(t + 5), moved.length); i++) m = Math.max(m, Math.abs(moved[i] - moved[i - 1])); if (m > 1.5 * own) console.log(`  ticks ${t}-${t + 5}: step ${m.toExponential(2)}`) } }
+  // Muted: nothing at all once the mute has had a few hundredths of a second.
+  const muted = moved.slice(at(62), at(80)).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+  check(muted === 0, `muted, silence within 0.1 s (largest sample ${muted.toExponential(1)})`)
+  const MARGIN = 1.5
+  check(most <= MARGIN * own, `no clicks on a roar muted, zoomed, paused and starved (largest step ${most.toExponential(2)}, the roar's own ${own.toExponential(2)}, bar ${MARGIN} times)`)
+  // The unmute ramps up under the roar (over the volume's 10 ms step), not at once.
+  const rmsOf = (x, a, b) => Math.sqrt(x.slice(a, b).reduce((e, v) => e + v * v, 0) / (b - a))
+  const first = rmsOf(moved, at(80), at(80) + Math.round(0.002 * sampleRate)), settled = rmsOf(moved, at(80) + Math.round(0.03 * sampleRate), at(80) + Math.round(0.06 * sampleRate))
+  check(first < 0.5 * settled, `an unmute under a roar ramps up (first 2 ms ${first.toExponential(2)}, settled ${settled.toExponential(2)})`)
+  // Unmuted while paused, then played: no click either.
+  const paused = play(t => {
+    if (t === 60) return { act: { type: 'volume', v: 0 } }
+    if (t === 80) return { act: { type: 'paused', paused: true }, scale: null }
+    if (t > 80 && t < 90) return { scale: null }
+    if (t === 90) return { act: { type: 'volume', v: 1 }, scale: null }
+    if (t > 90 && t < 100) return { scale: null }
+    if (t === 100) return { act: { type: 'paused', paused: false } }
+    return {}
+  })
+  check(largest(paused) <= MARGIN * own, `unmuted while paused, then played: no click (largest step ${largest(paused).toExponential(2)})`)
+  // A knock out of true silence still starts at full loudness: with nothing
+  // sounding, a change of volume is taken at once.
+  const knockAfter = volumeFirst => {
+    const q = new made[0].cls()
+    q.port.onmessage({ data: { type: 'turns', turns: 0 } })
+    const x = []
+    const block = () => { const L = new Float32Array(128); q.process([], [[L, new Float32Array(128)]]); x.push(...L) }
+    if (volumeFirst) { q.port.onmessage({ data: { type: 'volume', v: 0 } }); for (let k = 0; k < 20; k++) block(); q.port.onmessage({ data: { type: 'volume', v: 1 } }) }
+    q.port.onmessage({ data: { type: 'packets', buf: packet(1, [{ ...knock, bands: new Array(BANDS).fill(1e6 / 8) }]) } }) // well under the limiter
+    for (let k = 0; k < 8; k++) block()
+    return x.slice(volumeFirst ? 20 * 128 : 0).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+  }
+  const plain = knockAfter(false), afterMute = knockAfter(true)
+  check(Math.abs(afterMute / plain - 1) < 0.01, `a knock out of silence after a mute and unmute starts at full loudness (${afterMute.toExponential(3)} against ${plain.toExponential(3)})`)
+  // And it can fail: the same roar cut dead at one sample.
+  const cut = alone.slice(); const c = cut.indexOf(alone.slice(at(100)).reduce((a, v) => (Math.abs(v) > Math.abs(a) ? v : a), 0), at(100)); cut.fill(0, c)
+  check(largest(cut) > MARGIN * own, `a roar cut dead is caught (${largest(cut).toExponential(2)})`)
+}
+
 process.exit(fails.length ? 1 : 0)

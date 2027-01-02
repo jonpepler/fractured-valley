@@ -207,7 +207,7 @@ const FADE_MS = 60
 let soundOn = false
 let audioCtx: AudioContext | null = null
 let soundNode: AudioWorkletNode | null = null
-const soundDebug: Record<string, unknown> = { on: false, packets: 0, bytes: 0, processed: 0, rms: 0, queued: 0, state: 'off' }
+const soundDebug: Record<string, unknown> = { on: false, packets: 0, bytes: 0, processed: 0, rms: 0, queued: 0, fire: 0, state: 'off' }
 api.soundDebug = soundDebug
 
 async function toggleSound() {
@@ -222,7 +222,7 @@ async function toggleSound() {
       soundNode = new AudioWorkletNode(audioCtx, 'fv-sound', { outputChannelCount: [2] })
       soundNode.connect(audioCtx.destination)
       soundNode.port.onmessage = ({ data }) => {
-        if (data.type === 'level') Object.assign(soundDebug, { processed: data.processed, rms: data.rms, queued: data.queued, packets: data.packets, bytes: data.bytes })
+        if (data.type === 'level') Object.assign(soundDebug, { processed: data.processed, rms: data.rms, queued: data.queued, packets: data.packets, bytes: data.bytes, fire: data.fire })
       }
       // The packets go from the worker straight to the audio, not by this page:
       // it may be busy drawing.
