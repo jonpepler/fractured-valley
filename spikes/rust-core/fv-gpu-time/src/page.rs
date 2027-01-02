@@ -44,6 +44,16 @@ pub async fn time_valley(i: usize, ticks: u32, say: Function) -> Result<Array, J
     Ok(Array::of5(&(&r.card).into(), &r.text().into(), &r.same().into(), &r.all_on_card().into(), &r.any_on_card().into()))
 }
 
+/// Times valley `i` on the processor alone, and gives its table.
+#[wasm_bindgen]
+pub async fn time_valley_cpu(i: usize, ticks: u32, say: Function) -> String {
+    let mut scene = SCENES[i];
+    scene.ticks = scene.ticks.min(ticks as u64);
+    crate::time_cpu(&scene, async |s: String| {
+        if let Ok(p) = say.call1(&JsValue::NULL, &s.into()) { let _ = JsFuture::from(Promise::resolve(&p)).await; }
+    }).await
+}
+
 /// The page's last line ([`crate::last_words`]).
 #[wasm_bindgen]
 pub fn last_words(same: bool, all: bool, any: bool) -> String { crate::last_words(same, all, any).into() }

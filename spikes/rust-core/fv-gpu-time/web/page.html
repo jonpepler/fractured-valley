@@ -39,29 +39,82 @@ pre{overflow-x:auto;margin:.8rem 0 0;font:clamp(10.5px,3.05vw,14px)/1.45 ui-mono
   const stop = (why) => { if (ended) return; show(`\nSTOPPED: ${why}\n`); end({ error: why, text: text('out') }, `It stopped: ${why}`, true) }
 
   // What runs beside the page (in a worker, if the browser lets workers use
-  // the card): every valley in turn, `tell` passing on what it has.
-  const drive = async (wasm, only, ticks, tell) => {
+  // the card): every valley in turn, `tell` passing on what it has. `left`:
+  // the valleys to do, or none for all; those in `alone` on the processor alone.
+  const drive = async ({ wasm, left, alone, ticks, lose }, tell) => {
     try {
-      await wasm_bindgen({ module_or_path: Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0)) })
-      const all = only ?? Array.from({ length: wasm_bindgen.valleys() }, (_, i) => i)
-      let same = true, everywhere = true, anywhere = false
-      for (const [k, i] of all.entries()) {
-        const [card, table, ok, onCard, some] = await wasm_bindgen.time_valley(i, ticks, (s) => tell({ say: `${k + 1} of ${all.length}. ${s}` }))
-        same = same && ok; everywhere = everywhere && onCard; anywhere = anywhere || some
-        tell({ table: (k ? '\n' : `${card}\n\n`) + table })
+      // What the card was asked for, and why the browser took it away if it
+      // did: the engine hears only that its work never came back.
+      const ask = GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice = async function (d) {
+        const card = await ask.call(this, d), t0 = performance.now()
+        let built = 0, sent = 0, last = t0, lost = false
+        const make = card.createComputePipeline.bind(card), send = card.queue.submit.bind(card.queue)
+        card.createComputePipeline = (p) => { built++; return make(p) }
+        card.queue.submit = (c) => { sent++; last = performance.now(); if (sent === lose) { lost = true; card.destroy() } return send(c) }
+        card.lost.then((w) => {
+          if (w.reason === 'destroyed' && !lost) return
+          const s = (ms) => `${(ms / 1000).toFixed(1)} s`, now = performance.now()
+          tell({ lost: `the browser took the card away (${w.reason}: ${w.message || 'no more said'})\n${s(now - t0)} after it was given, ${s(now - last)} after the last work sent;\n${built} shaders built, ${sent} batches of work sent` })
+        })
+        return card
       }
-      tell({ done: true, same, everywhere, words: wasm_bindgen.last_words(same, everywhere, anywhere) })
+      await wasm_bindgen({ module_or_path: Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0)) })
+      const all = Array.from({ length: wasm_bindgen.valleys() }, (_, i) => i)
+      left ??= all
+      tell({ left })
+      for (const i of left) {
+        const words = (s) => tell({ say: `${i + 1} of ${all.length}. ${s}`, at: i })
+        if (alone.includes(i)) { tell({ alone: await wasm_bindgen.time_valley_cpu(i, ticks, words), did: i }); continue }
+        const [card, table, same, everywhere, anywhere] = await wasm_bindgen.time_valley(i, ticks, words)
+        tell({ card, table, same, everywhere, anywhere, did: i })
+      }
+      const words = {}
+      for (const same of [false, true]) for (const everywhere of [false, true]) for (const anywhere of [false, true]) words[[same, everywhere, anywhere]] = wasm_bindgen.last_words(same, everywhere, anywhere)
+      tell({ done: true, words })
     } catch (e) { tell({ stopped: String(e?.message ?? e) }) }
   }
 
+  // The run so far: valleys left, those for the processor alone, where it is,
+  // and what the worlds that were compared gave.
+  let run
   const heard = (m) => {
-    if (m.say) say(m.say)
-    if (m.table) show(m.table)
-    if (m.stopped) stop(m.stopped)
-    if (m.done) {
-      show(`\n${m.words}\n`)
-      end({ same: m.same, everywhere: m.everywhere, text: text('out') }, m.same ? 'Done. Copy the results and send them.' : 'Done, but the card and the processor did not agree. Copy the results and send them.', !m.same)
+    if (m.say) { say(m.say); run.at = m.at; run.where = m.say }
+    if (m.left) run.left = m.left
+    if (m.lost) run.lost = m.lost
+    if (m.did !== undefined) { run.left = run.left.filter((i) => i !== m.did); run.at = undefined }
+    if (m.alone) show(`\n${m.alone}`)
+    if (m.table) {
+      show(`${run.card ? '\n' : `${m.card}\n\n`}${m.table}`)
+      run.card = true
+      run.same &&= m.same; run.everywhere &&= m.everywhere; run.anywhere ||= m.anywhere
     }
+    if (m.stopped) return failed(m.stopped)
+    if (m.done && run.stops) {
+      show(`\nTHE CARD STOPPED in ${run.stops} ${run.stops > 1 ? 'valleys' : 'valley'}: see above.\n`)
+      if (!run.same) show(`${m.words[[false, run.everywhere, run.anywhere]]}\n`)
+      end({ error: 'the card stopped', text: text('out') }, 'Done, but the graphics card stopped on the way. Copy the results and send them.', true)
+    } else if (m.done) {
+      show(`\n${m.words[[run.same, run.everywhere, run.anywhere]]}\n`)
+      end({ same: run.same, everywhere: run.everywhere, text: text('out') }, run.same ? 'Done. Copy the results and send them.' : 'Done, but the card and the processor did not agree. Copy the results and send them.', !run.same)
+    }
+  }
+  // A valley stopped. The browser says why it took the card a moment later.
+  // Then that valley goes on the processor alone, and the rest as before; from a
+  // second stop on, all of them without the card.
+  const failed = async (why) => {
+    const mine = run
+    await new Promise((r) => setTimeout(r, 1500))
+    if (ended || run !== mine) return
+    run.worker?.terminate()
+    const known = run.at !== undefined && run.left
+    if (known && run.alone.includes(run.at)) return stop(`${run.where}: ${why}`)
+    show(`\nSTOPPED at ${run.where ?? 'the start'}\n${why}\n${run.lost ? `${run.lost}\n` : ''}`)
+    if (!known || !run.worker) return stop('it can\'t go on from here.')
+    run.stops++
+    run.alone = run.stops > 1 ? [...run.left] : [run.at]
+    run.lost = run.at = undefined
+    run.begin()
   }
 
   const start = async () => {
@@ -81,22 +134,39 @@ pre{overflow-x:auto;margin:.8rem 0 0;font:clamp(10.5px,3.05vw,14px)/1.45 ui-mono
     show(`Valley timing, ${new Date().toISOString().slice(0, 16)}Z\n${navigator.userAgent}\ncard: ${[i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(', ') || 'not named by the browser'}${adapter.info?.isFallbackAdapter ? ' (software)' : ''}\nthe card's most: ${mb(l.maxBufferSize)} a buffer, ${mb(l.maxStorageBufferBindingSize)} a binding\nthe processor's side runs on 1 thread of ${navigator.hardwareConcurrency ?? '?'} here\n`)
     // (?only=0,2&ticks=3 times those valleys alone, for no more ticks: for the test.)
     const asked = new URLSearchParams(location.search)
-    const only = asked.get('only')?.split(',').map(Number), ticks = Number(asked.get('ticks') ?? 1000)
+    // (?lose=5 takes the card away at its fifth batch of work, each time: for the test too.)
+    run = { left: asked.get('only')?.split(',').map(Number), alone: [], stops: 0, same: true, everywhere: true, anywhere: false }
+    const [ticks, lose] = [asked.get('ticks') ?? 1000, asked.get('lose') ?? 0].map(Number)
+    const job = () => ({ wasm: text('wasm'), left: run.left, alone: run.alone, ticks, lose })
     // Without the screen going off, where the browser allows it.
     lock = navigator.wakeLock?.request('screen').catch(() => null)
     const here = () => {
-      window.fvStopped = (why) => { reuse = false; stop(why) }
+      run.worker = undefined
+      window.fvStopped = (why) => { reuse = false; heard({ stopped: why }) }
       if (!window.wasm_bindgen) { const s = document.createElement('script'); s.textContent = text('engine') + '\nwindow.wasm_bindgen = wasm_bindgen'; document.head.append(s) }
-      drive(text('wasm'), only, ticks, async (m) => { heard(m); await new Promise((r) => setTimeout(r)) })
+      drive(job(), async (m) => { heard(m); await new Promise((r) => setTimeout(r)) })
     }
-    let worker
-    try {
-      worker = new Worker(URL.createObjectURL(new Blob([`${text('engine')}\nself.fvStopped = (s) => postMessage({ stopped: s })\nconst drive = ${drive}\nif (!navigator.gpu) postMessage({ no: true })\nelse onmessage = (e) => drive(e.data.wasm, e.data.only, e.data.ticks, (m) => postMessage(m))`], { type: 'text/javascript' })))
-    } catch { return here() }
-    // (A worker that has stopped or finished says no more: each run has its own.)
-    worker.onmessage = (e) => { if (ended) return; if (e.data.no) { worker.terminate(); here() } else { heard(e.data); if (e.data.done || e.data.stopped) worker.terminate() } }
-    worker.onerror = (e) => { worker.terminate(); stop(e.message || 'the worker failed') }
-    worker.postMessage({ wasm: text('wasm'), only, ticks })
+    run.begin = () => {
+      let worker
+      try {
+        worker = new Worker(URL.createObjectURL(new Blob([`${text('engine')}\nself.fvStopped = (s) => postMessage({ stopped: s })\nconst drive = ${drive}\nif (!navigator.gpu) postMessage({ no: true })\nelse onmessage = (e) => drive(e.data, (m) => postMessage(m))`], { type: 'text/javascript' })))
+      } catch { return here() }
+      run.worker = worker
+      // (A worker that has stopped or finished says no more: each run has its
+      // own. One that stopped may say why the card went.)
+      let stopped = false
+      worker.onmessage = ({ data: m }) => {
+        if (ended || run.worker !== worker) return
+        if (m.no) { worker.terminate(); return here() }
+        if (stopped) { run.lost ??= m.lost; return }
+        stopped = !!m.stopped
+        heard(m)
+        if (m.done) worker.terminate()
+      }
+      worker.onerror = (e) => { e.preventDefault(); if (run.worker === worker && !stopped) { stopped = true; heard({ stopped: e.message || 'the worker failed' }) } }
+      worker.postMessage(job())
+    }
+    run.begin()
   }
 
   $('go').onclick = () => start().catch((e) => stop(String(e?.message ?? e)))

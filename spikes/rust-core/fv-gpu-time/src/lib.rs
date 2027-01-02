@@ -126,6 +126,38 @@ pub async fn time_on(scene: &Scene, mut say: impl AsyncFnMut(String), limit: imp
     Ok(o)
 }
 
+/// Times one valley on the CPU alone, and gives its table: for a device
+/// whose card stopped in it.
+pub async fn time_cpu(scene: &Scene, mut say: impl AsyncFnMut(String)) -> String {
+    let name = scene.name;
+    say(format!("{name}, the processor alone: making the valley")).await;
+    let mut a = checkpoint::import(&checkpoint::export(&scenes::build(scene)));
+    let (mut ticks, begun) = (Vec::new(), Instant::now());
+    // (The first has nothing at hand, so it isn't counted: as in [`time`].)
+    for t in 0..=scene.ticks {
+        if ticks.len() >= ENOUGH && ms(begun) > LONG { break }
+        say(format!("{name}, the processor alone: tick {t} of {}", scene.ticks)).await;
+        let (was, t0) = (a.clock.clone(), Instant::now());
+        a.step();
+        let cpu = row(&a, &was, ms(t0));
+        if t > 0 { ticks.push(cpu) }
+    }
+    a.clock.ticks = 0; // (Or it tells its means as it goes.)
+    let mut o = String::new();
+    writeln!(o, "{name}, THE PROCESSOR ALONE: {} ticks", ticks.len()).unwrap();
+    writeln!(o, "ms a tick   median  worst").unwrap();
+    for (k, name) in names().enumerate() {
+        let [m, w] = median_worst(&ticks, k);
+        writeln!(o, "{name:<10} {m:>7} {w:>6}").unwrap();
+    }
+    o
+}
+
+/// What each row is called in the tables.
+fn names() -> impl Iterator<Item = &'static str> {
+    PhaseClock::NAMES.iter().map(|&s| match s { "diffuse" => "diffusion", "advect" => "carrying", "react" => "reaction", "radiate" => "light", "structure+bodies" => "structure", "other" => "coarse", s => s }).chain(["the rest", "WHOLE TICK"])
+}
+
 /// A column's median and worst, or dashes with no ticks.
 fn median_worst(ticks: &[Tick], k: usize) -> [String; 2] {
     let mut v: Vec<f64> = ticks.iter().map(|t| t[k]).collect();
@@ -161,8 +193,7 @@ impl Timed {
         writeln!(o, "{}: {} m across, {} bricks ({} fine), windows: {}", sc.name, sc.wide * 8 / 10, thousands(self.bricks[0] as u64), thousands(self.bricks[1] as u64), self.windows).unwrap();
         writeln!(o, "ms a tick     CPU alone     with the card").unwrap();
         writeln!(o, "            median  worst   median   worst").unwrap();
-        let names = PhaseClock::NAMES.iter().map(|&s| match s { "diffuse" => "diffusion", "advect" => "carrying", "react" => "reaction", "radiate" => "light", "structure+bodies" => "structure", "other" => "coarse", s => s }).chain(["the rest", "WHOLE TICK"]);
-        for (k, name) in names.enumerate() {
+        for (k, name) in names().enumerate() {
             let ([a, b], [c, d]) = (median_worst(&self.cpu, k), median_worst(&self.gpu, k));
             writeln!(o, "{name:<10} {:>7} {:>6}  {:>7} {:>7}", a, b, c, d).unwrap();
         }

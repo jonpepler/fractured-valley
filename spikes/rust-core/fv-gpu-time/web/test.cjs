@@ -48,6 +48,14 @@ const run = async (args, query, timeout, { host = 'localhost', before } = {}) =>
     console.log(`${what}: ${error}`)
     must(/can't run it here/.test(error ?? '') && error.includes(words), `the page did not say why it cannot run ${what}`)
   }
+  // The card goes at its third batch of work (more may be sent before the
+  // engine hears of it): the page says so, times that
+  // valley on the processor alone, then tries the next, and then no more.
+  const gone = await run(CARD, '?only=0,1,2&ticks=1&lose=3', 900_000)
+  console.log(gone.text)
+  must(gone.error === 'the card stopped' && (gone.text.match(/^STOPPED at /gm) ?? []).length === 2, 'the page did not go on after the card stopped')
+  must(gone.text.includes('the browser took the card away (destroyed') && /\d+ shaders built, \d+ batches of work sent/.test(gone.text), 'the page did not say how the card went')
+  must(['still', 'windy', 'small fire'].every((v) => gone.text.includes(`${v}, THE PROCESSOR ALONE: 1 ticks`)), 'a valley was not timed on the processor alone')
   const r = await run(CARD, `?only=${only}&ticks=${ticks}`, 1_800_000)
   console.log(r.text)
   must(!r.error, `it stopped: ${r.error}`)
