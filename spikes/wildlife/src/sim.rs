@@ -864,7 +864,11 @@ impl Sim {
     /// whose range lay 600 m off gave his mate 11 g in 17 days; she and five cubs starved while he
     /// was at his fattest, seed 4.)
     /// Where a mother bird's nestlings are (the first of them), while she has any in the nest.
+    ///
+    /// None for the others. (A hare, a roe and a vixen were once held to the ground round their newborn until midnight, as `broods` lists
+    /// every birth of the day, and let go by a save, which lists the birds alone.)
     pub fn nest_of(&self, i: usize) -> Option<(i32, i32)> {
+        if self.animals[i].species().plan != crate::species::Plan::Bird { return None; }
         let id = self.animals[i].id;
         let young = |b: &Animal| b.mother == Some(id) && b.age_d(self.tick) < crate::brain::NESTLING_D;
         let v = &self.broods.by_mother;

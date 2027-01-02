@@ -204,6 +204,32 @@ fn a_save_with_an_impossible_sleep_is_refused() {
 
 #[test]
 fn a_run_whose_roe_and_hares_take_fright_resumes_exactly() { minds_resume(23, &["fright"]); }
+
+/// A game saved in the middle of a day with matings, births and deaths in it carries on to the end of the next as it would have unsaved:
+/// nothing kept during the day is remade on loading from less than it was made from.
+#[test]
+fn a_run_saved_on_a_day_of_matings_births_and_deaths_resumes_exactly() {
+    let (mut s, mut b) = mind_start(24, &[]);
+    mind_days(&mut s, &mut b, 3);
+    let day = s.tick;
+    // One doe hare mates at midnight (her young are due from day 45 on); the other, the roe and the vixen give birth in the morning; a great tit starves.
+    let first = s.animals.iter().position(|a| a.sp == HARE_I && a.female).unwrap();
+    for (i, a) in s.animals.iter_mut().enumerate().filter(|(_, a)| a.female && a.sp != TIT_I) {
+        if i == first { a.fat = HARE.fat_max_mg; } else { a.preg_n = 2; a.preg_due = day + DAY / 4; }
+    }
+    { let a = s.animals.iter_mut().find(|a| a.sp == TIT_I).unwrap(); a.fat = 0; a.lean = a.lean_peak / 4; }
+    let dead = |s: &Sim| s.stats.deaths.iter().flatten().sum::<u32>();
+    let before = dead(&s);
+    for _ in 0..DAY / 4 + 40 { s.step(&mut b); }
+    assert!(s.animals.iter().any(|a| a.sp == HARE_I && a.preg_n > 0), "a hare mated");
+    for sp in [ROE_I, HARE_I, FOX_I] { assert!(s.stats.births[sp as usize] > 0, "{} gave birth", ALL[sp as usize].name); }
+    assert!(dead(&s) > before, "one died");
+    for (i, a) in s.animals.iter().enumerate() { assert!(a.sp == TIT_I || s.nest_of(i).is_none(), "{} {} has no nest", ALL[a.sp as usize].name, a.id); }
+    let (mut r, mut rb) = save::load_run(&save::save_run(&s, &b)).expect("loads");
+    while s.tick < day + 2 * DAY { s.step(&mut b); r.step(&mut rb); }
+    assert_eq!(r.state_hash(), s.state_hash(), "resumed sim differs");
+    assert_eq!(save::minds_hash(&rb), save::minds_hash(&b), "resumed minds differ");
+}
 fn minds_resume(seed: u64, trials: &[&str]) {
     let (total, at) = (20, 7);
     let t0 = std::time::Instant::now();
