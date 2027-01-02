@@ -144,5 +144,11 @@ fn golden_session_hash_with_or_without_timing() {
 /// its residence time and goes out when it can't hold its own front (the
 /// lit rule): was aa6de2ff134a7b97. And when the sky's light came into the box
 /// through its sides: was 70a8ad048da6c232. And for a part-full cell's solid
-/// being one slab (bug 74): was c5f0bb9632141b3b.)
-const GOLDEN: &str = "e994952cf2d66e0d";
+/// being one slab (bug 74): was c5f0bb9632141b3b. And when the air a landing piece
+/// puts out came to be shared by the open cells round it (bugs 12, 110): the
+/// same up to tick 30, till the dropped block lands, then the air round it, and
+/// from there a little everywhere. And, landed together with that, when drops of
+/// mist settled on nothing hotter than boiling: the twig under the torch from
+/// tick 25, by micrograms: was e994952cf2d66e0d. Those two and bug 74 were made
+/// apart; this is all three: without bug 74 it is a29317f4daa6ca1a.)
+const GOLDEN: &str = "7f8ef9ebd32d4922";

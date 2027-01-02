@@ -54,6 +54,22 @@ fn a_saved_valley_runs_on_as_the_original() {
     assert!(b.valley_view().is_some());
 }
 
+/// A box with ground put in at −20 °C, frozen by the first ticks, saves, opens
+/// again (a friend's as one's own) and runs on the same.
+#[test]
+fn a_frozen_box_saves_and_opens_again() {
+    let mut a = Sandbox::new("ground", 16, 16, 12, 5).unwrap();
+    let z = a.ground(5, 5);
+    a.put_box(4, 4, z, 6, 6, z, "solid", fv_core::substance::SOIL, true, 0, -20.0).unwrap();
+    a.step(4);
+    assert!(a.sim().world.cells.iter().any(|c| c.ice.0 > 0), "it froze");
+    let b = a.save_bytes().unwrap();
+    let (mut c, mut d) = (Sandbox::load_bytes(&b).unwrap(), Sandbox::load_bytes_local(&b).unwrap());
+    for _ in 0..5 { a.step(1); c.step(1); d.step(1); }
+    assert_eq!((c.sim().hash(), d.sim().hash()), (a.sim().hash(), a.sim().hash()));
+    assert_eq!(c.sim().first_impossible(), None);
+}
+
 #[test]
 fn what_isnt_a_sandbox_save_is_refused() {
     assert!(Sandbox::load_bytes(b"").is_err());
@@ -290,7 +306,8 @@ fn a_box_without_rot_loads_with_its_own_substances() {
 /// and since grass's drag and leaves' shelter of the wind (93ffd07) the
 /// box runs on as that build runs it, checked by loading it there. Since
 /// plants' 'H' (WO25) the state digests of the saves with plants are of a
-/// flora with fallen grass and deeper roots; the engine's hashes, loaded and
+/// flora with fallen grass and deeper roots, and since rot's 'F' of cells that say how much
+/// urine they hold, which is none; the engine's hashes, loaded and
 /// three ticks on, are what they were. Three ticks on, all moved with a
 /// part-full cell's solid being one slab, bug 74; loaded, they are the same.)
 #[allow(dead_code)] // (Only in builds with no parts, or all three.)
@@ -332,8 +349,12 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
     // 88c2e5897513afd8, e2e1ab18017892b8. The state digests moved with what a
     // body can't digest, which is part of its state since bodies' version 30,
     // none here; the engine's hashes did not: were d0a5e056884aa6bd,
-    // 28e361304e2a61e6.)
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("b178c945303e4a4b", "99464c3cf791888c"), ("2d0ec585d26145c3", "05a870a3ce0af6eb"));
+    // 28e361304e2a61e6. And again, and no engine hash, as more is kept of the
+    // grass (its nitrogen), of what rots (hide, urea) and of bodies (landings):
+    // were b178c945303e4a4b, 2d0ec585d26145c3.)
+    // (3 ticks on is with bug 74 too, a part-full cell's solid being one slab:
+    // without it, 2fdaad801bbd179c, 3f9c1025354a29df.)
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("674745bec7bb08e6", "99464c3cf791888c"), ("3a1224a69bc75f50", "05a870a3ce0af6eb"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
@@ -359,14 +380,17 @@ fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     // is left: was 9f23789e52b1681d, cf6359662024cb42; and
     // with the sky's light coming into a window through its sides: was
     // 57d939d74637616e, 941ec8da39ac2d01.)
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("1b0d057d594584ed", "2b1450ca89fb1ca7"));
+    // (The state digests moved, and no engine hash, as more is kept of the grass
+    // (its nitrogen): were 72f94e7a4be48625, 1b0d057d594584ed.)
+    // (3 ticks on is with bug 74 too: without it, ce9753b04b3f55cc, ca40e9d81c6742f7.)
+    old_save(name, 0x7881_f33c_c80d_3cff, ("8e4a8821b2a69a75", "b13f5b8faca486c0"), ("4301f487bcbfca1d", "2b1450ca89fb1ca7"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("1b0d057d594584ed", "2b1450ca89fb1ca7"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("4301f487bcbfca1d", "2b1450ca89fb1ca7"), "{path}: 3 ticks on");
     }
 }
 
@@ -546,7 +570,8 @@ fn the_page_cannot_queue_a_flame_taking_heat_out() {
 /// 'D' made 'E', WO22's conversion, since 3d76243; 10 ticks on, as grass's
 /// drag and leaves' shelter of the wind run since 93ffd07, which can't
 /// read plants' 'B' to check: loaded, it is as before; both digests again
-/// since plants' 'H', the flora's new fields being part of them). From a
+/// since plants' 'H', the flora's new fields being part of them, and since rot's 'F',
+/// whose cells have two more, none of them set). From a
 /// peer, refused (its checkpoint is from before they held their length).
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
@@ -564,7 +589,10 @@ fn a_save_from_before_plants_c_opens_converted() {
     // shares; and with the sky's light coming in through the box's sides: was
     // 0f525aa85146d835; and with a part-full cell's solid being one slab,
     // bug 74: was 3b7cab6acbfcb81f.)
-    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "4cee1b269bd8580e"));
+    // (And both as more is kept of the grass (its nitrogen): were
+    // 7b681ef5f365e93f, 4cee1b269bd8580e. Without bug 74, 10 ticks on is
+    // 3d9fae39a12682ec.)
+    assert_eq!((at.as_str(), s.state_digest().as_str()), ("91d0174f53fb090c", "f94f9d038a6549a5"));
     assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
 }
 
@@ -579,5 +607,8 @@ fn a_save_with_nobody_living_is_the_same_bytes_with_lives_or_without() {
     a.walk_to(18, 6, false);
     a.step(15);
     let sums = (format!("{:016x}", fnv(&a.save_bytes().unwrap())), format!("{:016x}", a.digest()));
-    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("f1a96051f843278d", "36f8243d5b26cac8"));
+    // (Moved as more is kept of the grass, of what rots and of bodies, the same
+    // with `lives` and without: were f1a96051f843278d, 36f8243d5b26cac8. Without
+    // bug 74: e5290f4b5c84e4c1, d1676ca632f6680b.)
+    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("56e6211ea2261fa3", "3495467a0e24602f"));
 }

@@ -7,7 +7,7 @@
 //! The corpus: a whole box, a generated world and a sandbox save with
 //! people, plants and rot, each as the build before wrote it (the old-save
 //! fixtures: FVRB, FVS8 and an FVRB inside the sandbox's frame) and as this
-//! one does (FVRD, FVSA; a sandbox save with and without the build id in
+//! one does (FVRD, FVSA, FVRI, FVSI; a sandbox save with and without the build id in
 //! its frame), read on the peer path (`checkpoint::try_import`,
 //! `Sandbox::load_bytes`) and the local one (`try_import_local` for the
 //! whole boxes, `Sandbox::load_bytes_local`). And two worlds with people from
@@ -115,7 +115,7 @@ fn message(p: &(dyn std::any::Any + Send)) -> String { p.downcast_ref::<String>(
 /// entries' tags and lengths (and their first words).
 fn counts_in(b: &[u8], at: usize) -> Vec<usize> {
     let c = &b[at..];
-    let head = if c.len() > 12 && matches!(&c[..4], b"FVRD" | b"FVSA" | b"FVRC" | b"FVS9") { 12 } else { 4 };
+    let head = if c.len() > 12 && matches!(&c[..4], b"FVRD" | b"FVSA" | b"FVRI" | b"FVSI" | b"FVRC" | b"FVS9") { 12 } else { 4 };
     let mut out: Vec<usize> = (0..6).map(|k| at + head + 8 * k).collect();
     for tag in [&b"NID1"[..], b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"CLF1", b"CNB1", b"CBF1", b"LVL1", b"FVG2", b"FVG3", b"FVGR", b"FVE2", b"FVGH"] {
         for (i, w) in c.windows(4).enumerate() { if w == tag { out.push(at + i + 4) } }
@@ -196,13 +196,13 @@ fn damage(s: &Save, case: u64) -> Vec<u8> {
     // Its length again (and the frame's digest), most of the time.
     if r.below(4) != 0 {
         match s.kind {
-            Kind::Checkpoint | Kind::People => if b.len() >= 12 && matches!(&b[..4], b"FVRD" | b"FVSA" | b"FVRC" | b"FVS9") { let l = b.len() as u64; b[4..12].copy_from_slice(&l.to_le_bytes()) },
+            Kind::Checkpoint | Kind::People => if b.len() >= 12 && matches!(&b[..4], b"FVRD" | b"FVSA" | b"FVRI" | b"FVSI" | b"FVRC" | b"FVS9") { let l = b.len() as u64; b[4..12].copy_from_slice(&l.to_le_bytes()) },
             Kind::Sandbox => if b.len() >= 21 {
                 let c = b.len() as u64 - 21;
                 b[5..13].copy_from_slice(&c.to_le_bytes());
                 let at = checkpoint_at(&b);
                 let k = b.len().saturating_sub(at) as u64;
-                if k >= 12 && matches!(&b[at..at + 4], b"FVRD" | b"FVSA" | b"FVRC" | b"FVS9") { b[at + 4..at + 12].copy_from_slice(&k.to_le_bytes()) }
+                if k >= 12 && matches!(&b[at..at + 4], b"FVRD" | b"FVSA" | b"FVRI" | b"FVSI" | b"FVRC" | b"FVS9") { b[at + 4..at + 12].copy_from_slice(&k.to_le_bytes()) }
                 let h = fnv(&b[21..]);
                 b[13..21].copy_from_slice(&h.to_le_bytes());
             },

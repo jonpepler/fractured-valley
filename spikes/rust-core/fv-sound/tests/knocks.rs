@@ -138,3 +138,23 @@ fn no_landing_makes_energy() {
         } }
     } }
 }
+
+/// A felled tree's far boughs are light on the end of a long lever: they
+/// can't give the whole tree more than its fall did, and its leaves weigh
+/// next to nothing.
+#[test]
+fn a_falling_tree_sounds_of_its_own_weight() {
+    let (mut sim, at) = fv_sound::scenes::felled();
+    let mut ears = Ears::new();
+    ears.head = Some(at);
+    ears.sense(&sim);
+    let (mut all, mut hits) = (0i64, 0);
+    for _ in 0..110 { sim.step(); for e in ears.sense(&sim) { if let Some(s) = e.strike {
+        assert!((200_000..450_000).contains(&s.mass_g), "it weighs {} g", s.mass_g);
+        assert!(s.speed_mm_s < 25_000 && s.later.iter().all(|h| h.speed_mm_s < 25_000), "something hit at {} mm/s", s.speed_mm_s);
+        all += s.energy();
+        hits += 1;
+    } } }
+    // It gives up about 10 kJ. A few ten-thousandths of a blow is sound.
+    assert!(hits > 2 && (1e10..1e13).contains(&(all as f64)), "{hits} landings, {all} pJ of sound");
+}

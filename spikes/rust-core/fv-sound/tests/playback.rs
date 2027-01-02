@@ -88,3 +88,14 @@ fn a_heavy_stone_thuds() {
     assert!(ring * 50 < rock.click.pj, "it rings like a bell");
     assert!(1_000_000 / rock.click.us < 1_600);
 }
+
+/// Wings are heard twice a beat, and as loud in all as they are said to be.
+#[test]
+fn wings_swell_with_each_sweep() {
+    let e = fv_sound::wind::wing(fv_sound::wind::Beat { mhz: 22_000, mm_s: 9_000, chord_mm: 48 }, 240, [24, 24, 24]).expect("wings");
+    let x = play(&e);
+    let all: f32 = x.iter().map(|v| v * v).sum();
+    let round = |hz: f32| { let (mut c, mut s) = (0.0f32, 0.0f32); for (i, v) in x.iter().enumerate() { let w = 2.0 * std::f32::consts::PI * hz * (i as f32 / SR as f32); c += v * v * w.cos(); s += v * v * w.sin() } 2.0 * (c * c + s * s).sqrt() / all };
+    eprintln!("swelling 44 times a second {:.2}, 31 times {:.2}", round(44.0), round(31.0));
+    assert!(round(44.0) > 1.0 && round(31.0) < 0.3);
+}

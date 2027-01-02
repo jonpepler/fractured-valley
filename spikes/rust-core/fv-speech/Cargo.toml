@@ -1,0 +1,9 @@
+[package]
+name = "fv-speech"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike: what is being said, as plain data: who, to whom, what is meant, how, and how far they have got"
+
+# Nothing is needed to read it: whoever shows or sounds speech depends on this alone.
+[dependencies]

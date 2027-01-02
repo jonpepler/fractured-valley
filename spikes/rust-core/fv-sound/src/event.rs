@@ -42,19 +42,71 @@ pub enum Kind {
     Bubble = 8,
     /// Stems shedding eddies in the wind.
     WindHum = 9,
+    /// Someone's foot, or all of them, coming down on the ground.
+    Tread = 10,
+    /// Plants brushed by someone going through them.
+    Brush = 11,
+    /// Wings beating.
+    Wing = 12,
+    /// Food being bitten or chewed, and swallowing.
+    Mouth = 13,
+    /// Someone's breath, with or without their voice in it.
+    Voice = 14,
+    /// Steam bubbling out of a wet log's ends.
+    Sizzle = 15,
 }
 
-pub const KINDS: usize = 10;
+pub const KINDS: usize = 16;
+
+/// What a creature did that sounded. Each is something its body did in the
+/// simulation that tick, read off it; there is no other way to one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Act {
+    /// The foot (by its number: 0 left hind or left, 1 left fore, 2 right hind or
+    /// right, 3 right fore) came down: its heel, or its whole sole or hoof.
+    Lands(u8),
+    /// The rest of the sole slapped down after the heel.
+    Slaps(u8),
+    /// The weight came further onto it.
+    Presses(u8),
+    /// It went through plants that stand there.
+    Brushes,
+    /// All of it came down: from a fall, a leap or a flight.
+    ComesDown,
+    /// A dying body's joint struck the ground (from the ankles, 0, to the head, 4).
+    Slumps(u8),
+    /// Its wings beat.
+    Flaps,
+    Bites,
+    Chews,
+    Swallows,
+    /// It took a breath, for what its body burns.
+    Breathes,
+    /// It said something its mind chose to say.
+    Speaks,
+    /// It cried for help, as its mind chose.
+    CriesOut,
+    /// **Not anyone's act**: written by hand, for tests and one film.
+    ByHand(ByHand),
+}
+
+/// What no body in the simulation has a cause for yet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ByHand { Cough, Sneeze, Snore }
+
+/// Whose sound it is, what they did, and in which tick.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Cause { pub who: u64, pub act: Act, pub tick: u64 }
 
 impl Kind {
     pub fn from_u8(v: u8) -> Option<Kind> {
         use Kind::*;
-        Some(match v { 0 => FireRoar, 1 => FireCrackle, 2 => WindOpen, 3 => WindVeg, 4 => Impact, 5 => Break, 6 => Water, 7 => Boil, 8 => Bubble, 9 => WindHum, _ => return None })
+        Some(match v { 0 => FireRoar, 1 => FireCrackle, 2 => WindOpen, 3 => WindVeg, 4 => Impact, 5 => Break, 6 => Water, 7 => Boil, 8 => Bubble, 9 => WindHum, 10 => Tread, 11 => Brush, 12 => Wing, 13 => Mouth, 14 => Voice, 15 => Sizzle, _ => return None })
     }
 
     /// A transient is a one-shot (its strength is an energy, pJ); the rest
     /// hold while their cause does (strength a power, pW).
-    pub fn transient(self) -> bool { matches!(self, Kind::FireCrackle | Kind::Impact | Kind::Break | Kind::Bubble) }
+    pub fn transient(self) -> bool { matches!(self, Kind::FireCrackle | Kind::Impact | Kind::Break | Kind::Bubble | Kind::Tread | Kind::Mouth) }
 
     /// How the kind's acoustic output is shared between the octave bands,
     /// in parts of 4096. Shapes, not measurements: each is a plausible
@@ -70,8 +122,10 @@ impl Kind {
             FireRoar => [1100, 1100, 800, 500, 300, 180, 80, 36],
             FireCrackle => [0, 40, 200, 400, 800, 1200, 1000, 456],
             WindOpen => [1800, 1200, 600, 300, 120, 50, 20, 6],
-            WindVeg | WindHum => crate::wind::FLAP,
-            Impact | Break => material_bands(material),
+            WindVeg | WindHum | Brush => crate::wind::FLAP,
+            Wing | Voice => crate::wind::WHOOSH,
+            Sizzle => crate::fire::SIZZLE,
+            Impact | Break | Tread | Mouth => material_bands(material),
             Water => [100, 150, 300, 600, 900, 1000, 700, 346],
             Boil => [150, 250, 500, 900, 1000, 800, 350, 146],
             Bubble => [0, 0, 100, 400, 1400, 1400, 600, 196],
@@ -119,6 +173,10 @@ pub struct Event {
     pub strike: Option<Box<crate::strike::Strike>>,
     /// What else its sound is worked out from, for the kinds that have it.
     pub how: How,
+    /// The creature and the act behind it, where one is.
+    pub cause: Option<Cause>,
+    /// How its airway goes this tick ([`Kind::Voice`] only).
+    pub sung: Option<Box<crate::voice::Sung>>,
 }
 
 /// The cause of a sound in its own numbers.
@@ -139,10 +197,12 @@ pub enum How {
     Hum(i64),
     /// [`Kind::WindOpen`]: its power in each octave.
     Rumble([i64; BANDS]),
+    /// [`Kind::Wing`].
+    Beat(crate::wind::Beat),
 }
 
 impl Event {
-    pub fn new(kind: Kind, material: u8, at: [i32; 3], strength: i64, seed: u64) -> Event { Event { kind, material, material2: 0, at, strength, seed, strike: None, how: How::Plain } }
+    pub fn new(kind: Kind, material: u8, at: [i32; 3], strength: i64, seed: u64) -> Event { Event { kind, material, material2: 0, at, strength, seed, strike: None, how: How::Plain, cause: None, sung: None } }
 
     /// How loud: sound power (pW) or energy (pJ).
     pub fn loud(&self) -> i64 { if let How::Flame(f) = &self.how { f.bands.iter().sum() } else { self.strength } }
@@ -150,6 +210,7 @@ impl Event {
     /// The event's bands: its kind's shape, in parts of 4096 of [`Event::loud`].
     /// A knock's are its own partials', sorted into octaves.
     pub fn bands(&self) -> [u16; BANDS] {
+        if let Some(s) = &self.sung { let (v, total) = (s.bands(), self.loud().max(1) as i128); return v.map(|v| (v as i128 * 4096 / total).min(4096) as u16) }
         match &self.how {
             How::Flame(f) => { let total = self.loud().max(1) as i128; return f.bands.map(|v| (v as i128 * 4096 / total) as u16) }
             How::Rumble(v) => { let total = self.loud().max(1) as i128; return v.map(|v| (v as i128 * 4096 / total) as u16) }
@@ -157,14 +218,27 @@ impl Event {
             How::Stir(s) => return crate::wind::rustle_bands(s),
             How::Hum(hz) => return crate::wind::hum_bands(*hz),
             How::Pop(p) => return p.bands(),
+            How::Beat(b) => return crate::wind::wing_bands(b),
             How::Plain => {}
         }
         let Some(s) = &self.strike else { return self.kind.bands(self.material) };
         let mut pj = [0i64; BANDS];
         for p in &s.partials { pj[band_of(p.dhz / 10)] += p.pj }
         // (A click is a whole cycle, a thump half a swing.)
-        for (p, half) in [(s.click, 1), (s.thump, 2)] { if p.pj > 0 { pj[band_of(1_000_000 / (p.us * half).max(1))] += p.pj } }
-        let total = pj.iter().sum::<i64>().max(1) as i128;
+        // One too slow to hear keeps all its energy in the total, but only the
+        // part of it over 45 Hz, where the lowest octave starts, is in a band:
+        // a smooth push has its fourth power's less of that.
+        let mut dull = 0;
+        for (p, half) in [(s.click, 1), (s.thump, 2)] {
+            if p.pj <= 0 { continue }
+            let hz = 1_000_000 / (p.us * half).max(1);
+            let heard = if hz < 45 { let q = (hz * hz) as i128; (p.pj as i128 * q * q / 4_100_625) as i64 } else { p.pj };
+            pj[band_of(hz)] += heard;
+            dull += p.pj - heard;
+        }
+        // (Cracks spread an octave either way.)
+        if s.crunch.pj > 0 { let b = band_of(s.crunch.hz); for (b, part) in [(b.max(1) - 1, 1), (b, 2), ((b + 1).min(BANDS - 1), 1)] { pj[b] += s.crunch.pj / 4 * part } }
+        let total = (pj.iter().sum::<i64>() + dull).max(1) as i128;
         pj.map(|v| (v as i128 * 4096 / total) as u16)
     }
 }

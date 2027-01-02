@@ -11,11 +11,21 @@ description = "Spike: sound from the simulation — integer sound events read of
 # are; native users who want the thread-count test turn `parallel` on.
 fv-core = { path = "../fv-core", default-features = false }
 rustc-hash = "1.1"
+# What is being said, as data.
+fv-speech = { path = "../fv-speech" }
+# What bodies do (feet, falls, wings, mouths) is read from them, if asked for.
+fv-body = { path = "../fv-body", optional = true }
+# What minds chose to say, likewise.
+fv-mind-lab = { path = "../../mind-lab", optional = true }
 
 [dev-dependencies]
 # Thread pools of a set size (tests).
 rayon = "1.10"
 
 [features]
-default = []
+default = ["bodies", "minds"]
+# The sounds of fv-body's people and animals (`creatures`).
+bodies = ["dep:fv-body"]
+# The speech and cries of mind-lab's people (`minds`).
+minds = ["bodies", "dep:fv-mind-lab"]
 parallel = ["fv-core/parallel"]

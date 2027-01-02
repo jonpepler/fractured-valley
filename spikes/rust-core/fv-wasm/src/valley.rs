@@ -490,7 +490,7 @@ fn summarise(cells: &dyn Fn(usize) -> Cell, subs: &[Substance], water: u8) -> [L
             if c.substance != NONE && c.solid_mass().0 > 0 {
                 if c.opaque(subs) { solid += 1 } else { porous += 1 }
                 layers[lz % BLOCK][(c.substance as usize).min(31)] += 1;
-            } else if c.water.0 > 0 { wet += 1 }
+            } else if c.water.0 > 0 || c.ice.0 > 0 { wet += 1 }
         }
         let top = layers.iter().rev().find(|l| l.iter().sum::<u16>() >= 4);
         let most = top.and_then(|l| l.iter().enumerate().max_by_key(|(i, n)| (**n, usize::MAX - *i)).map(|(i, _)| i as u8)).unwrap_or(0);

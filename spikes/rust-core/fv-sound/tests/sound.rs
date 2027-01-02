@@ -108,7 +108,7 @@ fn a_breaking_bond_cracks() {
 #[test]
 fn a_listener_out_of_this_world_is_harmless() {
     let w = fv_core::world::World::new(24, 24, 16, 3, fv_core::units::celsius(15));
-    let ev = Event { kind: Kind::Impact, material: 1, material2: 1, at: [4, 12, 4], strength: i64::MAX, seed: 0, strike: None, how: Default::default() };
+    let ev = Event { kind: Kind::Impact, material: 1, material2: 1, at: [4, 12, 4], strength: i64::MAX, seed: 0, strike: None, how: Default::default(), cause: None, sung: None };
     for at in [[i32::MIN; 3], [i32::MAX; 3], [i32::MIN, 0, i32::MAX]] { let _ = hear_all(&w, at, std::slice::from_ref(&ev), 8); }
 }
 
@@ -222,7 +222,7 @@ fn hearing_falls_with_distance_and_walls() {
 #[test]
 fn far_voices_fold_into_a_diffuse_one() {
     let w = fv_core::world::World::new(24, 24, 16, 3, fv_core::units::celsius(15));
-    let evs: Vec<Event> = (0..40).map(|k| Event { kind: Kind::FireRoar, material: 0, material2: 0, at: [k % 20, (k * 7) % 23, 4], strength: 1_000_000_000, seed: 0, strike: None, how: Default::default() }).collect();
+    let evs: Vec<Event> = (0..40).map(|k| Event { kind: Kind::FireRoar, material: 0, material2: 0, at: [k % 20, (k * 7) % 23, 4], strength: 1_000_000_000, seed: 0, strike: None, how: Default::default(), cause: None, sung: None }).collect();
     let heard = hear_all(&w, [10, 10, 5], &evs, 8);
     let placed = heard.iter().filter(|h| !h.diffuse).count();
     assert!(placed <= 8, "{placed} placed voices past the cap");
@@ -247,7 +247,7 @@ fn every_octave_plays_at_its_level() {
     for b in 0..fv_sound::BANDS {
         let mut bands = [0i64; fv_sound::BANDS];
         bands[b] = 10_000_000;
-        let h = fv_sound::Heard { kind: Kind::FireRoar, material: 0, material2: 0, towards: [0; 3], delay_us: 0, bands, seed: 0, diffuse: false, strike: None, how: Default::default() };
+        let h = fv_sound::Heard { kind: Kind::FireRoar, material: 0, material2: 0, towards: [0; 3], delay_us: 0, bands, seed: 0, diffuse: false, strike: None, how: Default::default(), cause: None, around: None, sung: None };
         let mut synth = Synth::new(48_000);
         let mut out = Vec::new();
         for _ in 0..100 { synth.tick(std::slice::from_ref(&h)); synth.render(&mut out, 2_400) }

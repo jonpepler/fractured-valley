@@ -258,7 +258,7 @@ pub(crate) const PHASE_NAMES: [&str; PHASES] = ["diffuse", "flow", "advect", "re
 
 #[wasm_bindgen]
 pub struct Sandbox {
-    sim: Sim,
+    pub(crate) sim: Sim,
     viewer: Viewer,
     /// The next sequence number for a command on tick `seq_tick`.
     seq: u32,
@@ -303,7 +303,7 @@ pub struct Sandbox {
     /// Rot and mould (WO22), from the first skip ahead; stepped after every
     /// tick. With the edit count it last took in new dead matter at.
     #[cfg(feature = "rot")]
-    rot: Option<(fv_rot::Rot, u64)>,
+    pub(crate) rot: Option<(fv_rot::Rot, u64)>,
     /// In the valley, cells a tool's edit wrote (and the cell under each),
     /// for rot to take once their brick is at 10 cm and the edit has landed
     /// (a scan of the whole valley per edit would cost a quarter second).
@@ -311,7 +311,7 @@ pub struct Sandbox {
     rot_edits: Vec<[usize; 3]>,
     /// Plants (WO25), from the first tree planted or day grown.
     #[cfg(feature = "plants")]
-    flora: Option<fv_plants::flora::Flora>,
+    pub(crate) flora: Option<fv_plants::flora::Flora>,
     /// The edit count the flora's columns were last fitted to.
     #[cfg(feature = "plants")]
     flora_edits: u64,
@@ -334,6 +334,17 @@ pub struct Sandbox {
     /// The next day of the plants' calendar whose weather rot hasn't had yet.
     #[cfg(all(feature = "plants", feature = "rot"))]
     rain_day: u64,
+    /// How far lying snow has got, while it is on ([`Sandbox::lie_snow`]).
+    #[cfg(feature = "plants")]
+    pub(crate) snow: Option<crate::snow::Clock>,
+    /// Who is saying what (fv-speech), for whatever shows it: sound, or a line over
+    /// their heads. Derived, like sound: a loaded world starts with nobody speaking.
+    #[cfg(feature = "bodies")]
+    talk: fv_speech::Talk,
+    /// How hard each body breathes, with its fat and its stomach's food a tick ago. Derived
+    /// too, and kept whether or not anyone listens: what is said goes by it.
+    #[cfg(feature = "bodies")]
+    panting: std::collections::BTreeMap<u64, (fv_speech::Panting, i128, i128)>,
     /// Sound (fv-sound), while the page has it on: the ears, the listener and the
     /// encoded packets the page hasn't drained. Derived, never saved: a
     /// loaded world starts silent until the page turns sound on again.
@@ -366,7 +377,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "lives")] lives: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "sound")] sound: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "lives")] lives: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "plants")] snow: None, #[cfg(feature = "bodies")] talk: Default::default(), #[cfg(feature = "bodies")] panting: Default::default(), #[cfg(feature = "sound")] sound: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// The generated valley's drawing state, if this is one (probes).
@@ -443,8 +454,12 @@ impl Sandbox {
         #[cfg(feature = "rot")]
         if let Some((r, _)) = self.rot.as_ref() { fv_rot::save::put(&mut self.sim, r) }
         self.sim.ext.insert(SBX_TAG, self.own_state());
+        #[cfg(feature = "plants")]
+        if let Some(c) = &self.snow { self.sim.ext.insert(crate::snow::TAG, c.bytes()); }
         let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
         // Out of the slot again: while there, they're part of the world's hash.
+        #[cfg(feature = "plants")]
+        self.sim.ext.remove(&crate::snow::TAG);
         for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS, fv_core::ext_tags::MICROBES, fv_core::ext_tags::LIVES] { self.sim.ext.remove(&t); }
         out.map(|c| frame(&c, self.build.as_ref()))
     }
@@ -474,10 +489,10 @@ impl Sandbox {
         let (saved_build, bytes) = unframe(bytes)?;
         let upgraded = if local { fv_core::checkpoint::upgrade_old(bytes)? } else { std::borrow::Cow::Borrowed(bytes) };
         let bytes = &upgraded[..];
-        // (FVRD and FVSA, FVRC and FVS9 before them, and the versions
-        // before those, which fv-core refuses saying why: `local` has made
-        // them FVRC or FVS9.)
-        const READS: [&[u8; 4]; 8] = [b"FVRD", b"FVSA", b"FVRC", b"FVS9", b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
+        // (FVRD and FVSA, or FVRI and FVSI with ice in them, FVRC and FVS9
+        // before them, and the versions before those, which fv-core refuses
+        // saying why: `local` has made them FVRC or FVS9.)
+        const READS: [&[u8; 4]; 10] = [b"FVRD", b"FVSA", b"FVRI", b"FVSI", b"FVRC", b"FVS9", b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
         if bytes.len() < 4 || !READS.iter().any(|m| bytes[..4] == m[..]) { return Err("not a sandbox save".into()) }
         // With rot's substances (a world with flesh can't be read without),
         // in a build that has rot; dropped again below if the world had none.
@@ -576,6 +591,12 @@ impl Sandbox {
                 Some(l)
             }
         };
+        // (Nobody takes up air here: a cell said to be part filled by somebody would stay so for good.)
+        #[cfg(feature = "bodies")]
+        let fills = bodies.as_ref().is_some_and(|b| b.airs);
+        #[cfg(not(feature = "bodies"))]
+        let fills = false;
+        if !fills { for (at, _) in sim.world.filled() { sim.world.fill(at, 0) } }
         #[cfg(feature = "plants")]
         if !local { fv_plants::save::from_a_peer(&sim)? }
         #[cfg(feature = "plants")]
@@ -599,6 +620,13 @@ impl Sandbox {
                 _ => return Err("a sandbox save whose rot and its record disagree".into()),
             }
         };
+        #[cfg(feature = "plants")]
+        let snow = sim.ext.remove(&crate::snow::TAG).map(|b| crate::snow::Clock::read(&b)).transpose()?;
+        // Lying snow and its clock, both or neither, and on the plants' calendar.
+        #[cfg(feature = "plants")]
+        if snow.is_some() != sim.snow.is_some() || snow.is_some() && flora.is_none() { return Err("a sandbox save whose lying snow and its clock disagree".into()) }
+        #[cfg(not(feature = "plants"))]
+        if sim.snow.is_some() { return Err("a sandbox save with lying snow, which this build has no weather for".into()) }
         if !sim.ext.is_empty() { return Err(format!("this build can't read the save's parts {:?}", sim.ext.keys().map(|k| String::from_utf8_lossy(&k.to_le_bytes()).into_owned()).collect::<Vec<_>>())) }
         // The valley flag on a generated world only, and its valley the one
         // the page makes for its width, seed and season: the same generator
@@ -643,12 +671,16 @@ impl Sandbox {
         #[cfg(feature = "plants")]
         {
             if let Some(f) = flora.as_ref() { (s.leafy, s.twigs) = fv_plants::foliage::looks(f, &s.sim) }
-            (s.flora, s.flora_edits, s.planting) = (flora, flora_edits, planting);
+            (s.flora, s.flora_edits, s.planting, s.snow) = (flora, flora_edits, planting, snow);
         }
         #[cfg(all(feature = "plants", feature = "rot"))]
         { s.rain_day = rain_day; s.live_last = live_last; }
         #[cfg(feature = "rot")]
         { s.rot = rot; s.rot_edits = rot_edits; }
+        #[cfg(feature = "plants")]
+        if !s.snow_reached(s.flora.as_ref().map_or(0, |f| f.day)) { return Err("a sandbox save whose lying snow is behind its plants".into()) }
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        if s.rot.is_some() && !s.snow_reached(s.rain_day) { return Err("a sandbox save whose lying snow is behind its rot".into()) }
         // An older save's rot is told which ground the plants cover before it takes
         // a step. (Not one of this version: whoever joins a game late by loading it
         // must be left exactly as the host is.)
@@ -694,6 +726,9 @@ impl Sandbox {
             #[cfg(feature = "plants")] twigs: _, #[cfg(feature = "plants")] leafy: _, // the drawing's, from the flora
             #[cfg(all(feature = "plants", feature = "rot"))] live_last,
             #[cfg(all(feature = "plants", feature = "rot"))] rain_day: _, // in own_state
+            #[cfg(feature = "plants")] snow,
+            #[cfg(feature = "bodies")] talk: _, // what is said, told from outside: nothing in the world acts on it
+            #[cfg(feature = "bodies")] panting: _, // derived: only reads the bodies
             #[cfg(feature = "sound")] sound: _, // derived: only reads the world, never saved
         } = self;
         // FNV-1a over the engine's hash, the sandbox's own state and each
@@ -711,6 +746,9 @@ impl Sandbox {
         if let Some(l) = lives { eat(&fv_lives::save::encode(l)) }
         #[cfg(feature = "plants")]
         eat(&flora.as_ref().map_or(0, |f| f.digest()).to_le_bytes());
+        // (Lying snow's clock, while it is on; the layer is in the engine's hash.)
+        #[cfg(feature = "plants")]
+        if let Some(c) = snow { eat(&c.bytes()) }
         // Rot, all of it (its side in the sandbox is in `own_state`).
         #[cfg(feature = "rot")]
         eat(&rot.as_ref().map_or(0, |(r, _)| r.digest()).to_le_bytes());
@@ -721,6 +759,37 @@ impl Sandbox {
         let _ = live_last;
         h
     }
+    /// The creatures' side of the ears, to tell it what a mind has someone say
+    /// (tests and films: the sandbox's own people have no minds).
+    #[cfg(all(feature = "sound", feature = "bodies"))]
+    pub fn sound_creatures(&mut self) -> Option<&mut fv_sound::creatures::Creatures> { self.sound.as_mut().map(|s| &mut s.creatures) }
+
+    /// Somebody here says this, from now on: it is heard if sound is on, and can be read
+    /// from [`Sandbox::talk`] either way, and is the same either way. False if nobody by that
+    /// id is here and in their senses. (The sandbox's own people have no minds yet: whoever
+    /// gives them one calls this with what it chose.)
+    #[cfg(feature = "bodies")]
+    pub fn say(&mut self, mut u: fv_speech::Utterance) -> bool {
+        let Some(b) = self.bodies.as_ref().and_then(|b| b.list.iter().find(|b| b.id == u.who)) else { return false };
+        if b.faint != fv_body::wounds::Faint::No { return false }
+        u.began = self.sim.world.tick;
+        // (How out of breath they are is the body's to say, if nobody has.)
+        u.how.breathless = u.how.breathless.max(self.panting.get(&u.who).map_or(0, |p| p.0.breathless()));
+        u.how = u.how.held();
+        #[cfg(feature = "sound")]
+        if let Some(s) = self.sound.as_mut() { s.creatures.say(b, &u, u.began); }
+        self.talk.say(u);
+        true
+    }
+
+    /// Who is saying what, how far they have got, and what was said lately.
+    #[cfg(feature = "bodies")]
+    pub fn talk(&self) -> &fv_speech::Talk { &self.talk }
+
+    /// What sounded in the last tick, with its cause (tests and films).
+    #[cfg(feature = "sound")]
+    pub fn sound_events(&self) -> &[fv_sound::Event] { self.sound.as_ref().map_or(&[], |s| &s.events) }
+
     /// The living bodies and their books (the soak reads these).
     #[cfg(feature = "bodies")]
     pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.bodies.as_ref() }
@@ -754,7 +823,7 @@ impl Sandbox {
     /// Start the flora if need be, and fit its columns again to the
     /// ground if the world was edited since (a mound, a dug hole).
     #[cfg(feature = "plants")]
-    fn ready_flora(&mut self) {
+    pub(crate) fn ready_flora(&mut self) {
         let edits = self.edits;
         if self.flora.is_none() {
             let mut f = new_flora(&self.sim);
@@ -815,6 +884,13 @@ impl Sandbox {
         let mut done = Vec::new();
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_mut() {
+            // What living twigs bear, for whoever is about to tread or perch on one.
+            #[cfg(feature = "plants")]
+            if let Some(f) = self.flora.as_ref() {
+                let edited = self.sim.steady_stale();
+                b.feel_twigs(&mut self.sim, |w, cells| f.bears(w, cells).into_iter().map(|b| b.map(|b| b.load_mn)).collect());
+                if !edited { self.sim.writes_are_physics() }
+            }
             let _came = b.step(&mut self.sim);
             #[cfg(feature = "lives")]
             if self.lives.is_some() { done.extend_from_slice(&_came) }
@@ -866,10 +942,27 @@ impl Sandbox {
         // the steady light is traced afresh for it, or it would come up out
         // of the dark a quarter at a time over four ticks.)
         if !laid { self.sim.writes_are_physics() }
+        #[cfg(feature = "plants")]
+        self.snow_tick();
+        // Who is gone, or out of their senses, says no more.
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_ref() {
+            let tick = self.sim.world.tick;
+            for b in &b.list {
+                let p = self.panting.entry(b.id).or_insert((Default::default(), b.store, b.stomach));
+                // (What has left its fat, and its food: 2·10⁻¹⁹ J each, as `fv_body` counts.)
+                let burnt = ((p.1 - b.store) + (p.2 - b.stomach).max(0)).max(0) as f64 * 2e-19;
+                p.0.tick(burnt, b.basal_q() as f64 * 2e-19);
+                (p.1, p.2) = (b.store, b.stomach);
+            }
+            if self.panting.len() > b.list.len() { self.panting.retain(|id, _| b.list.iter().any(|b| b.id == *id)) }
+            let gone: Vec<u64> = self.talk.now(tick).map(|(u, _)| u.who).filter(|w| b.list.iter().find(|b| b.id == *w).is_none_or(|b| b.faint != fv_body::wounds::Faint::No)).collect();
+            for who in gone { self.talk.stop(who, tick) }
+        }
         // Sound: read the tick's events and what reached the listener.
         // Only reads; its state is its own (world hashes equal on or off).
         #[cfg(feature = "sound")]
-        if let Some(s) = self.sound.as_mut() { s.after_tick(&self.sim) }
+        if let Some(s) = self.sound.as_mut() { s.after_tick(&self.sim, #[cfg(feature = "bodies")] self.bodies.as_ref()) }
     }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
@@ -1127,7 +1220,15 @@ impl Sandbox {
         if on && self.sound.is_none() {
             let w = &self.sim.world;
             let at = [w.nx as i32 / 2, w.ny as i32 / 2, w.nz as i32 / 2];
-            self.sound = Some(crate::sound::Sound::new(&mut self.sim, at));
+            #[allow(unused_mut)]
+            let mut sound = crate::sound::Sound::new(&mut self.sim, at);
+            // Whoever is in the middle of saying something is heard from there on.
+            #[cfg(feature = "bodies")]
+            if let Some(b) = self.bodies.as_ref() {
+                let tick = self.sim.world.tick;
+                for (u, _) in self.talk.now(tick) { if let Some(b) = b.list.iter().find(|b| b.id == u.who) { sound.creatures.say(b, u, tick); } }
+            }
+            self.sound = Some(sound);
         } else if !on {
             self.sound = None;
             fv_sound::Ears::unlisten(&mut self.sim);
@@ -1137,7 +1238,32 @@ impl Sandbox {
     /// Where the listener stands, in cells (the page sends the camera).
     #[cfg(feature = "sound")]
     pub fn sound_listener(&mut self, x: i32, y: i32, z: i32) {
-        if let Some(s) = self.sound.as_mut() { s.listener = [x, y, z] }
+        if let Some(s) = self.sound.as_mut() { (s.listener, s.lift) = ([x, y, z], 0) }
+    }
+
+    /// The same for a view that shows `width` native pixels across: the more zoomed in,
+    /// the nearer the ears, so the louder and clearer what is in the middle
+    /// ([`fv_sound::ears_up`]). The wind is still heard at the ground.
+    #[cfg(feature = "sound")]
+    pub fn sound_view(&mut self, x: i32, y: i32, z: i32, width: u32) {
+        if let Some(s) = self.sound.as_mut() { (s.listener, s.lift) = ([x, y, z], fv_sound::ears_up(width)) }
+    }
+
+    /// Who is saying what just now, as JSON, for the page to show as it likes:
+    /// `[{"who":7,"to":9,"at":[x,y,z],"intent":"Ask","about":"Water","plain":"asks about
+    /// water","db":60,"breathless":0,"warmth":0,"mood":0,"stirred":0,"through":420,"beat":3,
+    /// "beats":7}]`. `at` is the speaker's feet in cells, `through` ‰ of it said.
+    /// [`fv_speech`] says what each means.
+    #[cfg(feature = "bodies")]
+    pub fn talk_json(&self) -> String {
+        let list = self.bodies.as_ref().map_or(&[][..], |b| &b.list);
+        let each: Vec<String> = self.talk.now(self.sim.world.tick).filter_map(|(u, p)| {
+            let at = list.iter().find(|b| b.id == u.who)?.pos.map(|v| v / fv_body::units::CELL);
+            let (h, to) = (u.how, u.to.map_or("null".into(), |t| t.to_string()));
+            // (No text in it comes from outside, so nothing needs quoting.)
+            Some(format!(r#"{{"who":{},"to":{to},"at":[{},{},{}],"intent":"{:?}","about":"{:?}","plain":"{}","db":{},"breathless":{},"warmth":{},"mood":{},"stirred":{},"through":{},"beat":{},"beats":{}}}"#, u.who, at[0], at[1], at[2], u.what.intent, u.what.about, u.what.plain(), h.db, h.breathless, h.warmth, h.mood, h.stirred, p.through, p.beat, u.beats().len()))
+        }).collect();
+        format!("[{}]", each.join(","))
     }
 
     /// Drain the buffered sound packets (see `crate::sound::encode_tick`
@@ -1232,10 +1358,17 @@ impl Sandbox {
             // Edits held for those bricks may have landed in the ticks.
             self.ready_flora();
         }
+        // Lying snow keeps each day's rain and snow till it melts.
+        let from = self.flora.as_ref().unwrap().day;
+        let water: Vec<Option<i64>> = if self.snow.is_some() { (from..from + days as u64).map(|d| self.snow_day(d)).collect() } else { Vec::new() };
         let flora = self.flora.as_mut().unwrap();
         #[cfg(feature = "rot")]
-        { flora.rot_on = self.rot.is_some(); }
-        flora.grow_days(&mut self.sim, days);
+        match self.rot.as_mut() {
+            Some((r, _)) => flora.grow_days_watered_with(&mut self.sim, days, &water, r),
+            None => { flora.rot_on = false; flora.grow_days_watered(&mut self.sim, days, &water) }
+        }
+        #[cfg(not(feature = "rot"))]
+        flora.grow_days_watered(&mut self.sim, days, &water);
         // Straight after the plants move matter (before rot's next step):
         // tell rot which soil matter is alive, and hand it the dead wood.
         #[cfg(feature = "rot")]
@@ -1503,12 +1636,17 @@ impl Sandbox {
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() {
             self.rain_day = self.rain_day.max(f.day);
-            while r.days_last() < ms {
-                r.weather_ahead([f.weather_on_day(self.rain_day)]);
+            while self.rot.as_ref().is_some_and(|r| r.0.days_last() < ms) {
+                // (Lying snow keeps the day's rain and snow till it melts.)
+                let water = self.snow_day(self.rain_day);
+                let (Some(f), Some((r, _))) = (self.flora.as_ref(), self.rot.as_mut()) else { break };
+                let mut d = f.weather_on_day(self.rain_day);
+                if let Some(um) = water { (d.rain_um, d.snow_um) = (um, 0) }
+                r.weather_ahead([d]);
                 self.rain_day += 1;
             }
         }
-        r.advance(&mut self.sim, ms);
+        if let Some((r, _)) = self.rot.as_mut() { r.advance(&mut self.sim, ms) }
         self.edits += 1;
         true
     }
@@ -1641,7 +1779,7 @@ fn take_blood(bodies: &mut fv_body::Bodies, r: &mut fv_rot::Rot, sim: &Sim) {
 
 /// Hands rot the urine people and animals have let go since the last time:
 /// its urea feeds the soil it went into. What rot can't take now (soil too
-/// dry, or its brick coarse) stays in the list, which is saved, and is offered
+/// dry) stays in the list, which is saved, and is offered
 /// again next time.
 #[cfg(all(feature = "bodies", feature = "rot"))]
 fn take_urine(bodies: &mut fv_body::Bodies, r: &mut fv_rot::Rot, sim: &mut Sim) {

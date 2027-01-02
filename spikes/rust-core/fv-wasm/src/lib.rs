@@ -33,6 +33,8 @@ pub mod quant;
 pub mod sandbox;
 #[cfg(feature = "sound")]
 pub mod sound;
+#[cfg(feature = "plants")]
+pub mod snow;
 pub mod valley;
 
 // ---------------------------------------------------------------------------
@@ -97,19 +99,19 @@ pub fn checked(w: &World, b: usize) -> bool { fv_core::rng::hash(w.seed, w.tick,
 // ---------------------------------------------------------------------------
 
 /// The wire format of a peer's share of one phase. Little-endian:
-/// `"FVB5"`, tick (u64), count (u32), then per brick: brick index (u32),
+/// `"FVB7"`, tick (u64), count (u32), then per brick: brick index (u32),
 /// its tally (energy in, each gas in, radiation in, radiation out: i64s),
-/// then its 512 cells (substance u8, bonds u8, lit u8, front u16, caught
-/// u16, then 15 i64s: solid, water,
+/// then its 512 cells (substance u8, bonds u8, marks u16 (`Cell::marks_word`: a tick is half done,
+/// so a held flame goes along), front u16, caught u16, then 16 i64s: solid, water, ice,
 /// gases, gas energy, core, surface, nuclear).
 pub mod wire {
     use super::*;
     use fv_core::substance::GASES;
 
-    const MAGIC: &[u8; 4] = b"FVB5";
+    const MAGIC: &[u8; 4] = b"FVB7";
 
     pub fn encode(tick: u64, parts: &[BrickResult]) -> Vec<u8> {
-        let mut o = Vec::with_capacity(16 + parts.len() * (4 + 8 * (3 + GASES) + BRICK_CELLS * (7 + 8 * (8 + GASES))));
+        let mut o = Vec::with_capacity(16 + parts.len() * (4 + 8 * (3 + GASES) + BRICK_CELLS * (8 + 8 * (9 + GASES))));
         o.extend_from_slice(MAGIC);
         o.extend_from_slice(&tick.to_le_bytes());
         o.extend_from_slice(&(parts.len() as u32).to_le_bytes());
@@ -124,11 +126,12 @@ pub mod wire {
             for c in &p.cells {
                 o.push(c.substance);
                 o.push(c.bonds);
-                o.push(c.marks());
+                o.extend_from_slice(&(c.marks_word() as u16).to_le_bytes());
                 o.extend_from_slice(&c.front.to_le_bytes());
                 o.extend_from_slice(&c.caught.to_le_bytes());
                 for m in c.solid { i(&mut o, m.0) }
                 i(&mut o, c.water.0);
+                i(&mut o, c.ice.0);
                 for m in c.gas { i(&mut o, m.0) }
                 i(&mut o, c.energy.0);
                 i(&mut o, c.solid_energy.0);
@@ -157,13 +160,15 @@ pub mod wire {
             tally.radiation_out = r.i64()?;
             let mut cells = Vec::with_capacity(BRICK_CELLS);
             for _ in 0..BRICK_CELLS {
-                let (substance, bonds, marks) = (r.u8()?, r.u8()?, r.u8()?);
+                let (substance, bonds, marks) = (r.u8()?, r.u8()?, u16::from_le_bytes([r.u8()?, r.u8()?]));
+                if bonds > fv_core::world::ALL_BONDS { return Err("a cell bonded in a way there isn't".into()) }
                 let mut c = Cell { substance, bonds, front: u16::from_le_bytes([r.u8()?, r.u8()?]), ..Cell::default() };
                 c.caught = u16::from_le_bytes([r.u8()?, r.u8()?]);
                 if c.caught > 0 && c.front == 0 { return Err("a cell holding what its front caught with, with no front".into()) }
-                c.set_marks(marks);
+                c.set_marks_word(marks as u32);
                 for m in c.solid.iter_mut() { *m = Mass(r.i64()?) }
                 c.water = Mass(r.i64()?);
+                c.ice = Mass(r.i64()?);
                 for m in c.gas.iter_mut() { *m = Mass(r.i64()?) }
                 c.energy = Energy(r.i64()?);
                 c.solid_energy = Energy(r.i64()?);

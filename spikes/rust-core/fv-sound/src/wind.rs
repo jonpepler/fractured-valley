@@ -87,19 +87,24 @@ const PROFILE: [(i64, i64); 10] = [(0, 0), (50, 169), (100, 252), (200, 350), (4
 pub fn open_share(sim: &Sim, at: [i64; 3]) -> i64 {
     let w = &sim.world;
     if w.gen.is_none() || !w.inside(at[0], at[1], at[2]) { return 0 }
-    // Down to the ground: the first solid cell air doesn't pass, held in the
-    // pool or (a quiet brick) as it was generated.
-    let shut = |z: i64| {
-        let (x, y, z) = (at[0] as usize, at[1] as usize, z as usize);
-        let c = match (w.try_idx(x, y, z), &w.gen) {
-            (Some(i), _) => w.cells[i],
-            (None, Some(g)) => *g.cells([(x / B) as i32, (y / B) as i32, (z / B) as i32]).cell(((z % B) * B + y % B) * B + x % B),
-            _ => return false,
-        };
-        c.solid_mass().0 > 0 && !c.permeable(&w.subs)
-    };
+    // Down to the ground, held in the pool or (a quiet brick) as generated.
+    let (x, y, l) = ((at[0] / B as i64) as i32, (at[1] / B as i64) as i32, (at[1] % B as i64) as usize * B + (at[0] % B as i64) as usize);
     let most = 10_000 / CELL_MM;
-    let up = (1..most).find(|&k| at[2] - k < 0 || shut(at[2] - k)).unwrap_or(most);
+    let from = at[2] - 1;
+    let mut up = most;
+    for bz in ((from - most).max(-1).div_euclid(B as i64)..=from.div_euclid(B as i64)).rev() {
+        if bz < 0 { up = at[2] + 1; break }
+        let hit = crate::country::brick(w, [x, y, bz as i32], |cells| (0..B as i64).rev().find(|z| {
+            let c = &cells[*z as usize * B * B + l];
+            bz * B as i64 + z <= from && crate::country::is_ground(c, w)
+        }));
+        if let Some(Some(z)) = hit { up = at[2] - (bz * B as i64 + z); break }
+    }
+    share_up(up.clamp(1, most))
+}
+
+/// The same `up` cells over the ground.
+pub fn share_up(up: i64) -> i64 {
     let mm = (up * CELL_MM - CELL_MM / 2).max(0);
     let k = PROFILE.iter().position(|p| p.0 >= mm).unwrap_or(PROFILE.len() - 1).max(1);
     let ((h0, f0), (h1, f1)) = (PROFILE[k - 1], PROFILE[k]);
@@ -197,6 +202,65 @@ pub fn rustle(kind: u8, ug: i64, u: i64, at: [i32; 3]) -> Option<Event> {
     e.how = How::Stir(Stir { air_mm_s: u, leaves, touches });
     (e.strength > 0).then_some(e)
 }
+
+/// The same plants brushed by a leg going through them at `v` mm/s: `ug` (dry) of
+/// them met in a second. What is struck gives way as fast as the leg goes, and
+/// is heard as leaves that touch are ([`rustle`]).
+pub fn brushed(kind: u8, ug_a_second: i64, v: i64, at: [i32; 3]) -> Option<Event> {
+    let l = leaf(kind);
+    let touches = ug_a_second / l.dry_ug;
+    if touches <= 0 || v <= 0 { return None }
+    let pj_each_e6 = l.ug as i128 * (v * v) as i128 * HEARD_PPM as i128 / 2_000;
+    let mut e = Event::new(Kind::Brush, kind, at, (touches as i128 * pj_each_e6 / 1_000_000).min(1 << 50) as i64, 0);
+    // (Leaves in the wind slide at a share of its speed; here the leg does.)
+    e.how = How::Stir(Stir { air_mm_s: v * 1000 / SWING_PERMILLE, leaves: touches / 20, touches });
+    (e.strength > 0).then_some(e)
+}
+
+/// The same plants, or their litter, rubbing past each other as a foot packs
+/// them: `pj` heard in a tick, at the third of a metre a second or so that
+/// things give way under a step [guess].
+pub fn rubbed(kind: u8, pj: i64, at: [i32; 3]) -> Option<Event> {
+    let mut e = Event::new(Kind::Brush, kind, at, pj * 20, 0);
+    e.how = How::Stir(Stir { air_mm_s: 1_000, leaves: 100, touches: 2_000 });
+    (e.strength > 0).then_some(e)
+}
+
+/// Wings beating: how often, mHz, and how fast they go through the air, mm/s, a
+/// wing's width, mm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beat { pub mhz: i64, pub mm_s: i64, pub chord_mm: i64 }
+
+/// The hiss of the air leaving a wing's trailing edge: power as speed to the
+/// fifth, by its length and the thickness of the layer of air it drags along.
+/// The fifth power is what is used for gliding birds (Sarradj and others 2010,
+/// kestrel, hawk and owl at 4 to 7 m/s, falling 10 dB a decade above a peak
+/// under 500 Hz). How much is from the formula for wing models (Brooks, Pope and
+/// Marcolini 1989, from memory): 16 dB in its loudest third of an octave a metre
+/// from a great tit's wings at 11 m/s, some 25 dB in all, 4,000 pW. Not in it:
+/// feathers rubbing on each other, and the push of the beat itself, which is at 22 Hz and far
+/// under what an ear hears.
+pub fn wing(b: Beat, length_mm: i64, at: [i32; 3]) -> Option<Event> {
+    let u = (b.mm_s as i128 * 1000 / 11_000).min(20_000); // ‰ of 11 m/s
+    let fifth = u * u / 1000 * u / 1000 * u / 1000 * u / 1000;
+    let pw = 4_000 * fifth / 1000 * length_mm as i128 / 240 * isqrt(b.chord_mm * 20_000) as i128 / 1000;
+    let mut e = Event::new(Kind::Wing, 0, at, pw.min(1 << 50) as i64, 0);
+    e.how = How::Beat(b);
+    (e.strength > 0).then_some(e)
+}
+
+/// How that is shared between octaves: up to a peak that goes with speed over
+/// width (400 Hz [guess: "under 500"] for a kestrel's 13 cm at 5.3 m/s), then
+/// 10 dB down for each ten times higher; 12 dB an octave below.
+pub fn wing_bands(b: &Beat) -> [u16; BANDS] {
+    let peak = (400 * b.mm_s / 5_300 * 130 / b.chord_mm.max(1)).clamp(63, 8_000);
+    let w: [i64; BANDS] = core::array::from_fn(|k| { let f = BAND_HZ[k] as i64; if f > peak { 4096 * peak / f } else { 4096 * f / peak * f / peak * f / peak * f / peak } });
+    let all = w.iter().sum::<i64>().max(1);
+    w.map(|v| (v * 4096 / all) as u16)
+}
+
+/// The same where only the kind is known.
+pub const WHOOSH: [u16; BANDS] = [100, 300, 900, 1100, 800, 500, 270, 126];
 
 /// The hum of the same plants' stems. A cylinder in a cross-wind is a
 /// dipole of power πρu⁶·St²·C²·L·ℓ/(12c³) (Curle 1955, Phillips 1956), with

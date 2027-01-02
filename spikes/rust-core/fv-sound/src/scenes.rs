@@ -192,13 +192,40 @@ pub struct Drop {
 
 /// `d` hanging in the air at tick 0; nothing holds it, so it falls at once.
 /// The listener stands 2.5 m away.
-pub fn drop_one(d: Drop) -> (Sim, [i32; 3]) {
+pub fn drop_one(d: Drop) -> (Sim, [i32; 3]) { drop_on(d, if d.on_stone { Lie::Rock } else if d.on_grass { Lie::Grass } else { Lie::Soil(150) }) }
+
+/// What a thing falls on: rock, soil holding so much water (‰ of its dry
+/// weight), or soil at 150 ‰ under grass, 20 cm of dry leaf litter (as the
+/// generated valley has under a tree), or 5 cm of ash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lie { Rock, Soil(i64), Grass, Litter, Ash }
+
+impl Lie {
+    /// Lay it on a world whose ground's top layer of cells is `z` − 1.
+    pub fn lay(self, w: &mut World, z: usize) {
+        let (subs, t) = (w.subs.clone(), celsius(15));
+        let top = match self {
+            Lie::Rock => vec![],
+            Lie::Soil(_) => vec![],
+            Lie::Grass => vec![Cell::solid_of(GRASS, 1000, 1_200, t, &subs)],
+            Lie::Litter => vec![Cell::solid_of(LEAVES, 1000, 80, t, &subs); 2],
+            Lie::Ash => { let mut c = Cell::solid_of(KINDLING, 1000, 0, t, &subs); c.solid = [Mass(0), Mass(0), Mass(445_000_000)]; c.set_temperature(t, &subs); vec![c] }
+        };
+        let under = match self { Lie::Rock => Cell::solid_of(STONE, 1000, 2, t, &subs), Lie::Soil(water) => Cell::solid_of(SOIL, 1000, water, t, &subs), _ => Cell::solid_of(SOIL, 1000, 150, t, &subs) };
+        for y in 0..w.ny { for x in 0..w.nx {
+            for k in 2..z { w.set(x, y, k, under) }
+            for (k, c) in top.iter().enumerate() { w.set(x, y, z + k, *c) }
+        } }
+    }
+}
+
+/// The same drop on any ground.
+pub fn drop_on(d: Drop, lie: Lie) -> (Sim, [i32; 3]) {
     let n = 32;
     let (mut w, z0) = ground(n, 32);
     let subs = w.subs.clone();
     let t = celsius(15);
-    if d.on_stone { let stone = Cell::solid_of(STONE, 1000, 2, t, &subs); for z in 2..z0 { for y in 0..n { for x in 0..n { w.set(x, y, z, stone) } } } }
-    if d.on_grass { let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs); for y in 0..n { for x in 0..n { w.set(x, y, z0, grass) } } }
+    lie.lay(&mut w, z0);
     let c = Cell::solid_of(d.substance, d.fill, d.moisture, t, &subs);
     let at = [0, 1].map(|a| (n - d.size[a]) / 2);
     for z in 0..d.size[2] { for y in 0..d.size[1] { for x in 0..d.size[0] { w.set(at[0] + x, at[1] + y, z0 + d.height + z, c) } } }
@@ -206,6 +233,23 @@ pub fn drop_one(d: Drop) -> (Sim, [i32; 3]) {
     let mut sim = Sim::new(w, Sky::afternoon());
     sim.flow.wind_mean = [0, 0]; // still air, to hear the knock alone
     (sim, [n as i32 / 2, n as i32 / 2 - 20, z0 as i32 + 15])
+}
+
+/// A level path 9.6 m long and 3.2 m wide of one kind of ground, in still air,
+/// for someone to go along.
+pub fn path(lie: Lie) -> (Sim, [i32; 3]) { field(lie, 96, 32) }
+
+/// The same, `nx` by `ny` cells.
+pub fn field(lie: Lie, nx: usize, ny: usize) -> (Sim, [i32; 3]) {
+    let mut w = World::new(nx, ny, 32, 11, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, stone) } } }
+    lie.lay(&mut w, 4);
+    scene::bond_all(&mut w, scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.flow.wind_mean = [0, 0];
+    (sim, [nx as i32 / 2, -5, 19])
 }
 
 /// Steady rain, `mm_h`, on 3.2 m of level ground: a `pond` 20 cm deep, bare
@@ -285,4 +329,33 @@ pub fn breeze(mm_s: i64, tree: bool) -> (Sim, [i32; 3]) {
     let mut sim = Sim::new(w, Sky::afternoon());
     sim.flow.wind_mean = [mm_s, 0];
     (sim, [c as i32 + 6, c as i32 - 10, z0 as i32 + 16])
+}
+
+/// A tree 6 m tall, its foot half cut through on one side, that topples on
+/// soil under grass: many boughs, one long trunk, all coming down at once.
+pub fn felled() -> (Sim, [i32; 3]) {
+    let (nx, ny, nz) = (104, 80, 80);
+    let mut w = World::new(nx, ny, nz, 5, celsius(15));
+    let subs = w.subs.clone();
+    let t = celsius(15);
+    let of = |id, water| Cell::solid_of(id, 1000, water, t, &subs);
+    for y in 0..ny { for x in 0..nx {
+        for z in 0..4 { w.set(x, y, z, if z < 2 { of(STONE, 2) } else { of(SOIL, 150) }) }
+        w.set(x, y, 4, of(GRASS, 2_000));
+    } }
+    for z in 48..70usize { for y in 28..52usize { for x in 19..32usize {
+        let d = [x as i64 - 20, y as i64 - 40, z as i64 - 58];
+        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 100 && (x + 2 * (y - 20) + 3 * z) % 5 != 0 { w.set(x, y, z, of(LEAVES, 1_400)) }
+    } } }
+    for z in 4..64 { for (x, y) in [(19, 39), (20, 39), (19, 40), (20, 40)] { w.set(x, y, z, of(WOOD, 900)) } }
+    for (z, along, out) in [(50, 0, 1i64), (52, 1, 1), (54, 0, 1), (56, 1, -1), (58, 0, 1)] { for k in 1..16i64 {
+        let mut c = [19i64, 39];
+        c[along] += k * out;
+        w.set(c[0] as usize, c[1] as usize, z, of(WOOD, 900));
+    } }
+    scene::bond_all(&mut w, scene::natural_bonds);
+    for (x, z) in [(20, 5), (20, 6), (19, 5), (20, 7)] { for y in 39..41 { w.set(x, y, z, Cell::air(t, &subs)) } }
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.flow.wind_mean = [0, 0];
+    (sim, [60, 60, 20])
 }

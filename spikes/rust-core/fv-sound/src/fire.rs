@@ -148,7 +148,12 @@ fn way_out(c: &Cell, subs: &[Substance]) -> (i64, i64) {
 /// grain; from memory) and lets gas across it at ~10⁻¹⁶ m² (measured
 /// softwoods span 10⁻¹⁷–10⁻¹⁵ [guess in the middle]). Together
 /// p/split = 9.4 × flux (kg/m²s) × way out (mm).
-fn trapped_q12(c: &Cell, subs: &[Substance], gas_ug: i64) -> i64 {
+///
+/// `run` is how far it is to the nearer end of the log along its grain, cells
+/// (0: not known). Gas has that way out too: along its tubes wood passes
+/// [`ALONG`] times what it does across them, so in a short log most of it goes
+/// there, and nothing bursts.
+fn trapped_q12(c: &Cell, subs: &[Substance], gas_ug: i64, run: i64) -> i64 {
     let (area, out) = way_out(c, subs);
     // Water in the pores is in the way: what is open to gas falls as the
     // cube of the share left dry (Corey's relation).
@@ -166,16 +171,28 @@ fn trapped_q12(c: &Cell, subs: &[Substance], gas_ug: i64) -> i64 {
     let open = open * (4096 + 1_000 * (gone * gone / 4096)) / 4096;
     // flux = µg × 0.02 / mm²; × 9.4 × mm: 0.0188 per tenth of a mm.
     let r = (gas_ug.max(0) as i128 * out as i128 * 77 * 4096 / open as i128 / area as i128).min(1 << 40) as i64;
+    // (Both ways side by side, each by how easily it passes: the way along is as
+    // wide as a cell.)
+    let r = if run > 0 && !c.permeable(subs) { let far = run * CELL_MM * 10; r / (1 + ALONG * out / far) } else { r };
     (r as i128 * 4096 / (r as i128 + 4096)) as i64
 }
 
+/// How much better wood passes gas along its grain than across it. Comstock
+/// (1970, abstract) found 500 to 80,000 times in softwoods [guess: near the
+/// low end, as the valves between its tubes close in drying].
+const ALONG: i64 = 1_000;
+
 /// The pockets that burst in one wood cell this tick, given the wood that
 /// turned to gas and the water that boiled inside it, µg.
-pub fn pops(c: &Cell, subs: &[Substance], gas_ug: i64, steam_ug: i64, seed: u64, tick: u64, place: u64, mut each: impl FnMut(Pop)) {
+pub fn pops(c: &Cell, subs: &[Substance], gas_ug: i64, steam_ug: i64, seed: u64, tick: u64, place: u64, each: impl FnMut(Pop)) { pops_in(c, subs, gas_ug, steam_ug, 0, seed, tick, place, each) }
+
+/// The same in a log whose nearer end is `run` cells away along the grain.
+#[allow(clippy::too_many_arguments)]
+pub fn pops_in(c: &Cell, subs: &[Substance], gas_ug: i64, steam_ug: i64, run: i64, seed: u64, tick: u64, place: u64, mut each: impl FnMut(Pop)) {
     // By volume: a gram of steam (M 18) is 5/3 of a gram of wood gas (M 30).
     let all = gas_ug.max(0) + steam_ug.max(0) * 5 / 3;
     if all <= 0 { return }
-    let trapped = trapped_q12(c, subs, all);
+    let trapped = trapped_q12(c, subs, all, run);
     // Pocket sizes: the energies of cracks in brittle things fall as a power
     // law with exponent 2/3 (the Gutenberg–Richter one), and a pocket's energy
     // goes as its size cubed, so the count above a size goes as size⁻².
@@ -199,6 +216,27 @@ pub fn pops(c: &Cell, subs: &[Substance], gas_ug: i64, steam_ug: i64, seed: u64,
             steam: (steam_ug.max(0) * 5 / 3 * 1000 / all) as u16,
         });
     }
+}
+
+// ---- the hiss of a wet log ------------------------------------------------
+
+/// How the ends of a wet log sizzle, by octave: bubbles about a millimetre
+/// across ring near 6.5 kHz (Minnaert, 3.26 m/s over the radius).
+pub const SIZZLE: [u16; BANDS] = [0, 0, 0, 0, 96, 700, 1_600, 1_700];
+
+/// The sound of `steam_ug` of steam made in a tick in a wood cell and let out
+/// along its grain, pW. 0 once the wood holds no more water than its walls do
+/// (300 ‰): then it leaves dry, through the open tubes, unheard.
+///
+/// While the tubes hold water the steam pushes it out ahead of it and bubbles
+/// through it at the log's end. A µg of steam is 1.7 µl, some three bubbles a
+/// millimetre across [guess], each with 1.9·10⁻⁷ J in its skin (π·d²·σ, 0.06 N/m
+/// near the boil); the part of that which is heard when it bursts is taken as of
+/// other small soft things (10⁻⁵ [guess]). A gram a second is 57 dB a metre off.
+pub fn sizzle(c: &Cell, subs: &[Substance], steam_ug: i64, run: i64) -> i64 {
+    if c.permeable(subs) || steam_ug <= 0 || run <= 0 || c.water.0 * 10 < c.solid_mass().0 * 3 { return 0 }
+    let free = 4096 - trapped_q12(c, subs, steam_ug * 5 / 3, run);
+    (steam_ug as i128 * 124 * free as i128 / 4096).min(1 << 50) as i64
 }
 
 impl Pop {

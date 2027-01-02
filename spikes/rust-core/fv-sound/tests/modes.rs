@@ -85,3 +85,19 @@ fn a_real_block_has_its_own_chord() {
     // The engine's fir is not this hardwood: near, not equal.
     assert!((flat[0] / 1148.0 - 1.0).abs() < 0.2, "{:.0} Hz", flat[0]);
 }
+
+/// A piece with next to nothing solid left in it, or numbers that aren't any, has
+/// no ringing or some, and stops nothing.
+#[test]
+fn a_piece_with_next_to_nothing_in_it_is_harmless() {
+    let subs = fv_core::substance::table();
+    let m = fv_sound::material::of(fv_core::substance::WOOD, &subs, 100);
+    for fill in [1e-3, 1e-6, 1e-9, 1e-12, 1e-30, 1e-300, 0.0, f64::NAN, f64::INFINITY] {
+        for n in [1, 2, 7] {
+            for odd in [fill, 1.0] {
+                let cells: Vec<Lump> = (0..n).map(|k| Lump { at: [k, 0, 0], fill: if k == 0 { odd } else { fill } }).collect();
+                if let Some(r) = Ring::of(&cells, &m) { assert!(r.modes.len() <= 20) }
+            }
+        }
+    }
+}

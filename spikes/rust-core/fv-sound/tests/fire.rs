@@ -92,3 +92,19 @@ fn pops_come_from_cells_giving_off_gas() {
     assert!(kindling >= 8, "{kindling} pops from kindling");
     assert!(embers * 5 < kindling, "{embers} pops from embers, {kindling} from kindling");
 }
+
+/// Along the grain gas gets out far more easily than across it: near a log's end
+/// little bursts, and what steam a wet log makes comes out there as a hiss,
+/// until only the water in its walls is left.
+#[test]
+fn a_wet_log_hisses_at_its_ends_and_pops_less() {
+    let s = subs();
+    let log = |water| Cell::solid_of(WOOD, 1000, water, celsius(99), &s);
+    let count = |run| { let mut n = 0; for t in 0..20_000 { fv_sound::fire::pops_in(&log(500), &s, 400, 100, run, 1, t, 7, |_| n += 1) } n };
+    let (shut, middle, end) = (count(0), count(8), count(1));
+    eprintln!("pops: {shut} with no way along, {middle} in the middle of a long log, {end} at its end");
+    assert!(end * 2 < shut && end <= middle && middle <= shut);
+    let hiss = |water, steam| fv_sound::fire::sizzle(&log(water), &s, steam, 2);
+    assert!(hiss(500, 2_000) > hiss(500, 200) && hiss(500, 200) > 0);
+    assert_eq!((hiss(250, 2_000), hiss(500, 0)), (0, 0));
+}

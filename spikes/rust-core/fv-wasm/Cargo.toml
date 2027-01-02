@@ -18,7 +18,7 @@ threads = ["fv-core/parallel", "dep:wasm-bindgen-rayon"]
 phase-timing = ["fv-core/phase-timing"]
 # People (WO24's fv-body) the sandbox can place and send walking. The
 # browser builds turn it on; nothing changes until one is placed.
-bodies = ["dep:fv-body"]
+bodies = ["dep:fv-body", "dep:fv-speech", "fv-sound?/bodies"]
 # Rot and mould (WO22's fv-rot): off until the first skip ahead in time,
 # then dead matter rots every tick. The browser builds turn it on.
 rot = ["dep:fv-rot"]
@@ -42,12 +42,17 @@ fv-lives = { path = "../fv-lives", optional = true }
 fv-rot = { path = "../fv-rot", optional = true }
 fv-plants = { path = "../fv-plants", optional = true }
 fv-sound = { path = "../fv-sound", default-features = false, optional = true }
+# What people are saying, as plain data.
+fv-speech = { path = "../fv-speech", optional = true }
 # Pinned exactly: wasm-bindgen-cli must be the same version.
 wasm-bindgen = "=0.2.130"
 
 [dev-dependencies]
 # tests/damage.rs: the packed old saves with people in them.
 flate2 = "1"
+# tests/sound_village.rs: a village whose minds choose what is said.
+fv-mind-lab = { path = "../../mind-lab" }
+fv-sound = { path = "../fv-sound", default-features = false, features = ["minds"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `no-bundler`: its worker script finds our JS by URL, so plain static pages work.

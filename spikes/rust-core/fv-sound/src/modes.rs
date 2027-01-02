@@ -22,18 +22,12 @@ pub const H: f64 = fv_core::substance::CELL_MM as f64 / 1000.0;
 const KEEP: usize = 20;
 /// Elements at most: a bigger piece is solved on cells twice the size (its
 /// shape and size kept, its detail not), again until it fits.
-pub(crate) const MAX_CELLS: usize = 48;
+pub const MAX_CELLS: usize = 48;
 
 /// One cell of a piece: where (cells, from the piece's origin) and how much
 /// of it is solid, 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lump { pub at: [i32; 3], pub fill: f64 }
-
-/// Every corner of a piece's cells, m from its origin, each once.
-pub(crate) fn corners(cells: &[Lump]) -> Vec<[f64; 3]> {
-    let set: std::collections::BTreeSet<[i32; 3]> = cells.iter().flat_map(|c| (0..8).map(|k| { let q = corner(k); [c.at[0] + q[0], c.at[1] + q[1], c.at[2] + q[2]] })).collect();
-    set.into_iter().map(|p| p.map(|v| v as f64 * H)).collect()
-}
 
 #[derive(Clone, Debug)]
 pub struct Mode {
@@ -144,9 +138,11 @@ fn elasticity(m: &Material, grain: usize) -> [[f64; 6]; 6] {
 
 /// Halve a piece's detail: cells twice the size, each as full as its eight.
 fn coarser(cells: &[Lump]) -> Vec<Lump> {
-    let mut m: std::collections::BTreeMap<[i32; 3], f64> = Default::default();
-    for c in cells { *m.entry(c.at.map(|v| v.div_euclid(2))).or_default() += c.fill / 8.0 }
-    m.into_iter().map(|(at, fill)| Lump { at, fill }).collect()
+    // (Nearly in order already: pieces list their cells row by row.)
+    let mut v: Vec<Lump> = cells.iter().map(|c| Lump { at: c.at.map(|v| v.div_euclid(2)), fill: c.fill / 8.0 }).collect();
+    v.sort_by_key(|c| c.at);
+    v.dedup_by(|b, a| { let same = a.at == b.at; if same { a.fill += b.fill } same });
+    v
 }
 
 impl Ring {
@@ -155,10 +151,43 @@ impl Ring {
     pub fn of(cells: &[Lump], m: &Material) -> Option<Ring> { Ring::of_cells(cells, [H; 3], m) }
 
     /// The same for cells of any size, m: for pieces finer than the engine's.
-    pub fn of_cells(cells: &[Lump], mut h: [f64; 3], m: &Material) -> Option<Ring> {
+    pub fn of_cells(cells: &[Lump], h: [f64; 3], m: &Material) -> Option<Ring> {
+        let mut making = Making::new(cells, h, m, MAX_CELLS)?;
+        while !making.go(&mut i64::MAX.clone()) {}
+        Some(making.ring)
+    }
+
+    /// The lowest pitch, Hz.
+    pub fn pitch(&self) -> f64 { self.modes.first().map_or(0.0, |m| m.omega / TAU) }
+}
+
+/// A piece's ringing as it is being worked out, a little at a time.
+pub struct Making { pub ring: Ring, search: Search }
+
+impl Making {
+    /// Go on for about `work` multiplications; `true` once `ring` has its modes.
+    pub fn go(&mut self, work: &mut i64) -> bool {
+        if !self.search.go(work) { return false }
+        if let Some(found) = self.search.found.take_if(|f| !f.is_empty()) {
+            self.ring.modes = found.into_iter().map(|(l, v)| Mode { omega: l.sqrt(), phi: v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect() }).collect();
+            self.search.found = Some(Vec::new());
+        }
+        true
+    }
+
+    /// Finish with what has been found so far, or little more: the lowest few
+    /// notes are right and the rest rough, for a piece that lands too soon.
+    pub fn hurry(mut self, work: &mut i64) -> Ring {
+        self.search.span = (self.search.q.len() - self.search.free.min(self.search.q.len())).max(HURRIED);
+        loop { let mut some = 20_000; let done = self.go(&mut some); *work -= 20_000 - some; if done { break } }
+        self.ring
+    }
+
+    /// Start on a piece, on at most `most` elements.
+    pub fn new(cells: &[Lump], mut h: [f64; 3], m: &Material, most: usize) -> Option<Making> {
         if cells.is_empty() || m.young <= 0.0 { return None }
         let mut cells = cells.to_vec();
-        while cells.len() > MAX_CELLS { cells = coarser(&cells); h = h.map(|v| v * 2.0) }
+        while cells.len() > most { cells = coarser(&cells); h = h.map(|v| v * 2.0) }
         cells.sort_unstable_by_key(|c| c.at);
         let ext: [f64; 3] = core::array::from_fn(|a| {
             let v = cells.iter().map(|c| c.at[a]);
@@ -236,12 +265,9 @@ impl Ring {
         for c in &cells { for a in 0..3 { for d in [-1, 1] { let mut q = c.at; q[a] += d; if !set.contains(&q) { surface += h[(a + 1) % 3] * h[(a + 2) % 3] * c.fill.sqrt() } } } }
         let volume = mass / m.density;
 
-        let modes = lowest(&kk, &mm, n, band, m).into_iter().map(|(l, v)| Mode { omega: l.sqrt(), phi: v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect() }).collect();
-        Some(Ring { nodes, modes, mass, com, inv_inertia: invert(inertia), surface, volume, long, cell: (h[0] * h[1]).min(h[1] * h[2]).min(h[2] * h[0]), slim, reach, span: h[long] })
+        let search = Search::new(kk, mm, n, band, &nodes.iter().map(|p| core::array::from_fn(|a| if a == long { p[a] - com[a] } else { (p[a] - com[a]) * slim })).collect::<Vec<_>>(), m);
+        Some(Making { search, ring: Ring { nodes, modes: Vec::new(), mass, com, inv_inertia: invert(inertia), surface, volume, long, cell: (h[0] * h[1]).min(h[1] * h[2]).min(h[2] * h[0]), slim, reach, span: h[long] } })
     }
-
-    /// The lowest pitch, Hz.
-    pub fn pitch(&self) -> f64 { self.modes.first().map_or(0.0, |m| m.omega / TAU) }
 }
 
 pub const TAU: f64 = 6.283_185_307_179_586;
@@ -258,105 +284,265 @@ fn mul(a: &[f64], n: usize, band: usize, x: &[f64], y: &mut [f64]) {
     }
 }
 
-/// The lowest flexible modes of K φ = λ M φ: subspace iteration, shifted so
-/// the six free motions don't make K singular.
-fn lowest(k: &[f64], m: &[f64], n: usize, band: usize, mat: &Material) -> Vec<(f64, Vec<f64>)> {
-    let p = (KEEP + 6 + 8).min(n);
-    let want = (KEEP + 6).min(n);
-    // About (2π·100 Hz)² scaled to the material's wave speed: well under the
-    // first mode of anything a few metres long.
-    let shift = mat.young / mat.density * 0.01;
-    // Banded Cholesky of K + shift·M.
-    let mut l: Vec<f64> = k.iter().zip(m).map(|(a, b)| a + shift * b).collect();
-    for i in 0..n {
-        let from = (i + 1).saturating_sub(band);
-        for j in from..=i {
-            let jf = (j + 1).saturating_sub(band).max(from);
-            let mut s = l[i * band + j + band - 1 - i];
-            for q in jf..j { s -= l[i * band + q + band - 1 - i] * l[j * band + q + band - 1 - j] }
-            l[i * band + j + band - 1 - i] = if i == j { s.sqrt() } else { s / l[j * band + band - 1] };
+/// Directions the search for the modes spans: with this many the lowest
+/// [`KEEP`] come out to a part in a thousand or better (tests/modes.rs).
+const SPAN: usize = 56;
+/// The same for a piece in a hurry ([`Making::hurry`]).
+const HURRIED: usize = 12;
+/// Vectors carried along at once: as many as can share a pitch (a cube's
+/// three ways of doing the same thing).
+const BLOCK: usize = 3;
+
+/// The lowest flexible modes of K φ = λ M φ, looked for a little at a time:
+/// block Lanczos on (K + shift·M)⁻¹M, with the six free motions, which are
+/// known, kept out of it (a piece whose cells are not all as full has no exact
+/// way to turn free, and starts from those it nearly has). Every new direction is made square to all before it,
+/// twice, so nothing depends on luck with rounding.
+struct Search {
+    n: usize,
+    band: usize,
+    k: Vec<f64>,
+    m: Vec<f64>,
+    shift: f64,
+    /// K + shift·M, turned row by row into its Cholesky factor.
+    l: Vec<f64>,
+    rows: usize,
+    /// The directions, and M times each; the first `free` are the free
+    /// motions, the next `block` the ones the search starts from.
+    free: usize,
+    block: usize,
+    q: Vec<Vec<f64>>,
+    mq: Vec<Vec<f64>>,
+    /// How many directions to look in, and whether no more are to be had (a
+    /// small piece has few).
+    span: usize,
+    full: bool,
+    /// Which directions have been worked on, and what that left: the operator
+    /// as seen in them, SPAN square.
+    done: usize,
+    t: Vec<f64>,
+    found: Option<Vec<(f64, Vec<f64>)>>,
+}
+
+impl Search {
+    fn new(k: Vec<f64>, m: Vec<f64>, n: usize, band: usize, nodes: &[[f64; 3]], mat: &Material) -> Search {
+        // About (2π·100 Hz)² scaled to the material's wave speed: well under
+        // the first mode of anything a few metres long.
+        let shift = mat.young / mat.density * 0.01;
+        let l = k.iter().zip(&m).map(|(a, b)| a + shift * b).collect();
+        let mut s = Search { n, band, k, m, shift, l, rows: 0, free: 0, block: BLOCK, q: Vec::new(), mq: Vec::new(), span: SPAN, full: false, done: 0, t: vec![0.0; SPAN * SPAN], found: None };
+        // Three ways to slide and three to turn.
+        let mut ways: Vec<Vec<f64>> = (0..3).map(|a| (0..n).map(|i| if i % 3 == a { 1.0 } else { 0.0 }).collect()).collect();
+        for a in 0..3 { let (b, c) = ((a + 1) % 3, (a + 2) % 3); ways.push((0..n).map(|i| if i % 3 == b { -nodes[i / 3][c] } else if i % 3 == c { nodes[i / 3][b] } else { 0.0 }).collect()) }
+        let mut stiff = Vec::new();
+        for v in ways {
+            let (mut kv, mut mv) = (vec![0.0; n], vec![0.0; n]);
+            mul(&s.k, n, band, &v, &mut kv);
+            mul(&s.m, n, band, &v, &mut mv);
+            if dot(&v, &kv) < 1e-6 * shift * dot(&v, &mv) { if s.join(v) { s.free += 1 } } else { stiff.push(v) }
         }
+        for v in stiff { if s.join(v) { s.block += 1 } }
+        s
     }
-    let solve = |b: &mut [f64]| {
+
+    /// Add a direction, made square to the rest; `false` if there is nothing
+    /// new in it.
+    fn join(&mut self, mut v: Vec<f64>) -> bool {
+        let mut y = vec![0.0; self.n];
+        mul(&self.m, self.n, self.band, &v, &mut y);
+        let was = dot(&v, &y);
+        for _ in 0..2 {
+            for (q, mq) in self.q.iter().zip(&self.mq) { let f = dot(mq, &v); for (v, q) in v.iter_mut().zip(q) { *v -= f * q } }
+        }
+        mul(&self.m, self.n, self.band, &v, &mut y);
+        let is = dot(&v, &y);
+        if !(is > was * 1e-20) { return false }
+        let f = 1.0 / is.sqrt();
+        for (v, y) in v.iter_mut().zip(y.iter_mut()) { *v *= f; *y *= f }
+        self.q.push(v);
+        self.mq.push(y);
+        true
+    }
+
+    fn solve(&self, b: &mut [f64]) {
+        let (n, band, l) = (self.n, self.band, &self.l);
         for i in 0..n {
-            let mut s = b[i];
-            for j in (i + 1).saturating_sub(band)..i { s -= l[i * band + j + band - 1 - i] * b[j] }
-            b[i] = s / l[i * band + band - 1];
+            let from = (i + 1).saturating_sub(band);
+            let row = &l[i * band + from + band - 1 - i..i * band + band];
+            b[i] = (b[i] - dot(&row[..i - from], &b[from..i])) / row[i - from];
         }
         for i in (0..n).rev() {
-            let v = b[i] / l[i * band + band - 1];
+            let from = (i + 1).saturating_sub(band);
+            let row = &l[i * band + from + band - 1 - i..i * band + band];
+            let v = b[i] / row[i - from];
             b[i] = v;
-            for j in (i + 1).saturating_sub(band)..i { b[j] -= l[i * band + j + band - 1 - i] * v }
+            for (b, r) in b[from..i].iter_mut().zip(row) { *b -= r * v }
         }
-    };
-    // Starting vectors: a fixed pseudo-random fill.
-    let mut x: Vec<Vec<f64>> = (0..p).map(|q| (0..n).map(|i| {
-        let h = fv_core::rng::hash(0x6d6f_6465, q as u64, i as u64, 7);
-        (h >> 44) as f64 / 524_288.0 - 1.0
-    }).collect()).collect();
-    let mut last = vec![0.0; want];
-    let mut lam = vec![0.0; p];
-    let mut y = vec![0.0; n];
-    for _ in 0..40 {
-        for v in x.iter_mut() { mul(m, n, band, v, &mut y); v.copy_from_slice(&y); solve(v) }
-        // Rayleigh–Ritz in the subspace.
-        let (mut a, mut b) = (vec![0.0; p * p], vec![0.0; p * p]);
-        for i in 0..p {
-            mul(k, n, band, &x[i], &mut y);
-            for j in 0..=i { let s: f64 = dot(&y, &x[j]); a[i * p + j] = s; a[j * p + i] = s }
-            mul(m, n, band, &x[i], &mut y);
-            for j in 0..=i { let s: f64 = dot(&y, &x[j]); b[i * p + j] = s; b[j * p + i] = s }
-        }
-        let q = small(&mut a, &mut b, p, &mut lam);
-        let mut z = vec![vec![0.0; n]; p];
-        for (i, zi) in z.iter_mut().enumerate() { for (j, xj) in x.iter().enumerate() { let f = q[j * p + i]; for (zv, xv) in zi.iter_mut().zip(xj) { *zv += f * xv } } }
-        x = z;
-        let done = (0..want).all(|i| (lam[i] - last[i]).abs() <= 1e-7 * (lam[i].abs() + shift));
-        last.copy_from_slice(&lam[..want]);
-        if done { break }
     }
-    // The six free motions sit at zero (to rounding); the rest ring.
-    lam.into_iter().zip(x).take(want).filter(|(l, _)| *l > shift * 1e-3).take(KEEP).collect()
+
+    /// A fixed pseudo-random fill, to start from.
+    fn any(&self, seed: usize) -> Vec<f64> {
+        let mut v: Vec<f64> = (0..self.n).map(|i| (fv_core::rng::hash(0x6d6f_6465, seed as u64, i as u64, 7) >> 44) as f64 / 524_288.0 - 1.0).collect();
+        let mut y = vec![0.0; self.n];
+        mul(&self.m, self.n, self.band, &v, &mut y);
+        self.solve(&mut y);
+        v.copy_from_slice(&y);
+        v
+    }
+
+    /// Go on for about `work` multiplications (but always some way); `true`
+    /// once the modes are found.
+    fn go(&mut self, work: &mut i64) -> bool {
+        let (n, band) = (self.n, self.band);
+        while self.found.is_none() {
+            if self.rows < n {
+                // Banded Cholesky, a row at a time.
+                let i = self.rows;
+                let from = (i + 1).saturating_sub(band);
+                let (above, row) = self.l.split_at_mut(i * band);
+                for j in from..=i {
+                    let jf = (j + 1).saturating_sub(band).max(from);
+                    let at = |r: usize, c: usize| c + band - 1 - r;
+                    if j == i {
+                        let mut s = row[band - 1];
+                        for v in &row[at(i, from)..band - 1] { s -= v * v }
+                        row[band - 1] = s.sqrt();
+                    } else {
+                        let other = &above[j * band..(j + 1) * band];
+                        let s = row[at(i, j)] - dot(&row[at(i, jf)..at(i, j)], &other[at(j, jf)..band - 1]);
+                        row[at(i, j)] = s / other[band - 1];
+                    }
+                }
+                self.rows += 1;
+                *work -= (band * band / 3) as i64;
+            } else if self.q.len() < self.free + self.block && !self.full {
+                let v = self.any(self.q.len());
+                if !self.join(v) { self.full = true }
+                *work -= (n * band * 5) as i64;
+            } else if self.done + self.free < self.q.len() {
+                // The operator on the next direction, seen in all so far, and
+                // what is new in it.
+                let d = self.done;
+                let mut w = self.mq[self.free + d].clone();
+                self.solve(&mut w);
+                let have = self.q.len() - self.free;
+                for i in 0..have { let v = dot(&self.mq[self.free + i], &w); self.t[i * SPAN + d] = v; self.t[d * SPAN + i] = v }
+                *work -= (n * (5 * band + 5 * self.q.len())) as i64;
+                self.done += 1;
+                if have < self.span && !self.full && self.join(w.clone()) {
+                    let i = have;
+                    // (Its share of the new one, which by symmetry is all that
+                    // links the two.)
+                    let v = dot(&self.mq[self.free + i], &w);
+                    self.t[i * SPAN + d] = v;
+                    self.t[d * SPAN + i] = v;
+                }
+            } else {
+                // What the operator does within those directions.
+                let p = self.q.len() - self.free;
+                // (Next to nothing solid in it: it doesn't ring.)
+                if p == 0 { self.found = Some(Vec::new()); return true }
+                let mut z: Vec<f64> = (0..p * p).map(|i| self.t[i / p * SPAN + i % p]).collect();
+                let mut theta = vec![0.0; p];
+                symmetric(&mut z, &mut theta, p);
+                let mut order: Vec<usize> = (0..p).collect();
+                order.sort_by(|&i, &j| theta[j].total_cmp(&theta[i]).then(i.cmp(&j)));
+                self.found = Some(order.into_iter().take(KEEP).map(|c| (theta[c], c)).filter(|(t, _)| *t > 0.0).map(|(t, c)| {
+                    let mut v = vec![0.0; n];
+                    for i in 0..p { let f = z[i * p + c]; for (v, q) in v.iter_mut().zip(&self.q[self.free + i]) { *v += f * q } }
+                    (1.0 / t - self.shift, v)
+                }).filter(|(l, _)| *l > self.shift * 1e-3).collect());
+                *work -= (p * p * p * 6 + KEEP * p * n) as i64;
+            }
+            if *work <= 0 { break }
+        }
+        self.found.is_some()
+    }
+}
+
+/// All of a small symmetric matrix's eigenvalues (into `d`) and vectors (its
+/// columns, over it): Householder to three diagonals, then QL (the classic
+/// tred2 and tql2, Martin, Reinsch and Wilkinson 1968).
+fn symmetric(a: &mut [f64], d: &mut [f64], n: usize) {
+    let mut e = vec![0.0; n];
+    for i in (1..n).rev() {
+        let l = i;
+        let mut h = 0.0;
+        if l > 1 {
+            let scale: f64 = (0..l).map(|k| a[i * n + k].abs()).sum();
+            if scale == 0.0 { e[i] = a[i * n + l - 1] } else {
+                for k in 0..l { a[i * n + k] /= scale; h += a[i * n + k] * a[i * n + k] }
+                let f = a[i * n + l - 1];
+                let g = if f >= 0.0 { -h.sqrt() } else { h.sqrt() };
+                e[i] = scale * g;
+                h -= f * g;
+                a[i * n + l - 1] = f - g;
+                let mut f = 0.0;
+                for j in 0..l {
+                    a[j * n + i] = a[i * n + j] / h;
+                    let mut g = 0.0;
+                    for k in 0..=j { g += a[j * n + k] * a[i * n + k] }
+                    for k in j + 1..l { g += a[k * n + j] * a[i * n + k] }
+                    e[j] = g / h;
+                    f += e[j] * a[i * n + j];
+                }
+                let hh = f / (h + h);
+                for j in 0..l {
+                    let f = a[i * n + j];
+                    let g = e[j] - hh * f;
+                    e[j] = g;
+                    for k in 0..=j { a[j * n + k] -= f * e[k] + g * a[i * n + k] }
+                }
+            }
+        } else { e[i] = a[i * n + l - 1] }
+        d[i] = h;
+    }
+    d[0] = 0.0;
+    e[0] = 0.0;
+    for i in 0..n {
+        if d[i] != 0.0 {
+            for j in 0..i {
+                let mut g = 0.0;
+                for k in 0..i { g += a[i * n + k] * a[k * n + j] }
+                for k in 0..i { a[k * n + j] -= g * a[k * n + i] }
+            }
+        }
+        d[i] = a[i * n + i];
+        a[i * n + i] = 1.0;
+        for j in 0..i { a[j * n + i] = 0.0; a[i * n + j] = 0.0 }
+    }
+    for i in 1..n { e[i - 1] = e[i] }
+    e[n - 1] = 0.0;
+    for l in 0..n {
+        for _ in 0..60 {
+            let mut m = l;
+            while m + 1 < n { let dd = d[m].abs() + d[m + 1].abs(); if e[m].abs() <= f64::EPSILON * dd { break } m += 1 }
+            if m == l { break }
+            let mut g = (d[l + 1] - d[l]) / (2.0 * e[l]);
+            let mut r = (g * g + 1.0).sqrt();
+            g = d[m] - d[l] + e[l] / (g + if g >= 0.0 { r } else { -r });
+            let (mut s, mut c, mut p) = (1.0, 1.0, 0.0);
+            let mut cut = false;
+            for i in (l..m).rev() {
+                let (mut f, b) = (s * e[i], c * e[i]);
+                r = (f * f + g * g).sqrt();
+                e[i + 1] = r;
+                if r == 0.0 { d[i + 1] -= p; e[m] = 0.0; cut = true; break }
+                s = f / r;
+                c = g / r;
+                g = d[i + 1] - p;
+                r = (d[i] - g) * s + 2.0 * c * b;
+                p = s * r;
+                d[i + 1] = g + p;
+                g = c * r - b;
+                for k in 0..n { f = a[k * n + i + 1]; let v = a[k * n + i]; a[k * n + i + 1] = s * v + c * f; a[k * n + i] = c * v - s * f }
+            }
+            if cut { continue }
+            d[l] -= p;
+            e[l] = g;
+            e[m] = 0.0;
+        }
+    }
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 { let mut s = 0.0; for (x, y) in a.iter().zip(b) { s += x * y } s }
-
-/// All of A q = λ B q for a small dense pair: Cholesky of B, then cyclic
-/// Jacobi. Returns the vectors (columns), λ ascending in `lam`.
-fn small(a: &mut [f64], b: &mut [f64], p: usize, lam: &mut [f64]) -> Vec<f64> {
-    for i in 0..p { for j in 0..=i {
-        let mut s = b[i * p + j];
-        for q in 0..j { s -= b[i * p + q] * b[j * p + q] }
-        b[i * p + j] = if i == j { s.max(1e-300).sqrt() } else { s / b[j * p + j] };
-    } }
-    // C = L⁻¹ A L⁻ᵀ.
-    for c in 0..p { for i in 0..p { let mut s = a[i * p + c]; for q in 0..i { s -= b[i * p + q] * a[q * p + c] } a[i * p + c] = s / b[i * p + i] } }
-    for r in 0..p { for i in 0..p { let mut s = a[r * p + i]; for q in 0..i { s -= b[i * p + q] * a[r * p + q] } a[r * p + i] = s / b[i * p + i] } }
-    let mut v = vec![0.0; p * p];
-    for i in 0..p { v[i * p + i] = 1.0 }
-    for _ in 0..30 {
-        let (mut off, mut diag) = (0.0, 0.0);
-        for i in 0..p { diag += a[i * p + i] * a[i * p + i]; for j in 0..i { off += a[i * p + j] * a[i * p + j] } }
-        if off <= 1e-24 * diag { break }
-        for i in 1..p { for j in 0..i {
-            let apq = a[i * p + j];
-            if apq == 0.0 { continue }
-            let th = (a[j * p + j] - a[i * p + i]) / (2.0 * apq);
-            let t = if th >= 0.0 { 1.0 } else { -1.0 } / (th.abs() + (th * th + 1.0).sqrt());
-            let c = 1.0 / (t * t + 1.0).sqrt();
-            let s = t * c;
-            for q in 0..p { let (x, y) = (a[q * p + i], a[q * p + j]); a[q * p + i] = c * x - s * y; a[q * p + j] = s * x + c * y }
-            for q in 0..p { let (x, y) = (a[i * p + q], a[j * p + q]); a[i * p + q] = c * x - s * y; a[j * p + q] = s * x + c * y }
-            for q in 0..p { let (x, y) = (v[q * p + i], v[q * p + j]); v[q * p + i] = c * x - s * y; v[q * p + j] = s * x + c * y }
-        } }
-    }
-    let mut order: Vec<usize> = (0..p).collect();
-    order.sort_by(|&i, &j| a[i * p + i].total_cmp(&a[j * p + j]));
-    // Back to the first basis: q = L⁻ᵀ v.
-    let mut out = vec![0.0; p * p];
-    for (c, &o) in order.iter().enumerate() {
-        lam[c] = a[o * p + o];
-        for i in (0..p).rev() { let mut s = v[i * p + o]; for q in i + 1..p { s -= b[q * p + i] * out[q * p + c] } out[i * p + c] = s / b[i * p + i] }
-    }
-    out
-}

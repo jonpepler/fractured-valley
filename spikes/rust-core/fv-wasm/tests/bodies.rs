@@ -262,7 +262,7 @@ fn a_body_dries_before_any_skip() {
 }
 
 /// Urine feeds the soil: a person's, let go before rot has started and after,
-/// becomes ammonium where it went in, all of its nitrogen, once each, with the
+/// becomes ammonium where it went in, all of its nitrogen, once each, over some hours, with the
 /// books exact.
 #[cfg(feature = "rot")]
 #[test]
@@ -285,17 +285,21 @@ fn a_persons_urine_feeds_the_soil_they_stand_on() {
         *s.bodies_mut().unwrap() = bodies;
         at
     };
-    let n = |s: &Sandbox, at: &[[usize; 3]]| at.iter().map(|&c| s.rot().unwrap().soil_nitrogen(c).map_or(0, |v| v.0)).sum::<i64>();
+    let ammonium = |s: &Sandbox, at: &[[usize; 3]]| at.iter().map(|&c| s.rot().unwrap().soil_nitrogen(c).map_or(0, |v| v.0)).sum::<i64>();
+    let whole = |s: &Sandbox, at: &[[usize; 3]]| at.iter().map(|&c| s.rot().unwrap().whole_urea(c)).sum::<i64>();
+    let n = |s: &Sandbox, at: &[[usize; 3]]| ammonium(s, at) + whole(s, at);
     let of_urea = UREA * 1_000 / 2_144;
     let first = go(&mut s);
     for _ in 0..5 { s.step(1); check(&s, "before rot") }
     assert!(!s.bodies().unwrap().wetted.is_empty(), "it waits for rot to start");
     // The shortest skip, so next to none has turned to nitrate or gone.
     assert!(s.advance_rot(1.0));
+    let hour = (ammonium(&s, &first), whole(&s, &first));
+    assert!(hour.0 > 0 && hour.1 > 0, "part of it broken down, part still urea: {hour:?}");
     check(&s, "rot started");
     assert!(s.bodies().unwrap().wetted.is_empty(), "handed over, once");
     let had = n(&s, &first);
-    assert!(had >= of_urea * 99 / 100, "{had} µg of ammonium where {of_urea} went in");
+    assert!(had >= of_urea * 99 / 100, "{had} µg of nitrogen where {of_urea} went in");
     let again = go(&mut s);
     let before = n(&s, &again);
     s.step(1);
