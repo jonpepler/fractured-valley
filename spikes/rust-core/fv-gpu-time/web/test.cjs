@@ -49,16 +49,17 @@ const run = async (args, query, timeout, { host = 'localhost', before } = {}) =>
     must(/can't run it here/.test(error ?? '') && error.includes(words), `the page did not say why it cannot run ${what}`)
   }
   // The card goes at its third batch of work (more may be sent before the
-  // engine hears of it): the page says so, times that
+  // engine hears of it): the page says so and what it was doing, times that
   // valley on the processor alone, then tries the next, and then no more.
   const gone = await run(CARD, '?only=0,1,2&ticks=1&lose=3', 900_000)
   console.log(gone.text)
   must(gone.error === 'the card stopped' && (gone.text.match(/^STOPPED at /gm) ?? []).length === 2, 'the page did not go on after the card stopped')
-  must(gone.text.includes('the browser took the card away (destroyed') && /\d+ shaders built, \d+ batches of work sent/.test(gone.text), 'the page did not say how the card went')
+  must(gone.text.includes('the browser took the card away (destroyed') && /\d+ shaders asked for, \d+ batches of work sent/.test(gone.text) && /STUCK ON (SHADER|BATCH)/.test(gone.text), 'the page did not say how the card went, or in what')
   must(['still', 'windy', 'small fire'].every((v) => gone.text.includes(`${v}, THE PROCESSOR ALONE: 1 ticks`)), 'a valley was not timed on the processor alone')
   const r = await run(CARD, `?only=${only}&ticks=${ticks}`, 1_800_000)
   console.log(r.text)
   must(!r.error, `it stopped: ${r.error}`)
+  must(/its first tick: [1-9]\d* shaders; the slowest: \w+ [\d.]+ s/.test(r.text), 'the page did not time the shaders')
   must(r.same && (r.text.match(/SAME WORLD after each of/g) ?? []).length === only.split(',').length, 'the CPU and the card differ')
   must(r.everywhere, 'some ticks were not on the card')
   must(r.copied.trim() === r.text.trim(), 'the copied results are not the page\'s')

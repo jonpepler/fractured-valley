@@ -286,6 +286,19 @@ impl Kernels {
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(layout), module, entry_point: Some(name), compilation_options: Default::default(), cache: None })
     }
 
+    /// Builds the kernels not built yet one at a time, each awaited before the
+    /// next is asked for. Asked for all at once they hold the browser's
+    /// graphics process for as long as they all take (five are big), and a
+    /// phone's ends one that says nothing for some 20 s.
+    async fn build_apart(&self) {
+        for (k, built) in self.pipelines.iter().enumerate() {
+            if built.get().is_some() { continue }
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            self.get(k);
+            if let Some(e) = scope.pop().await { panic!("{}: {e}", KERNELS[k]) }
+        }
+    }
+
     /// Kernel `k`, by its number in [`KERNELS`].
     fn get(&self, k: usize) -> &wgpu::ComputePipeline { self.pipelines[k].get_or_init(|| Self::pipeline(&self.device, &self.module, &self.layout, KERNELS[k])) }
 }
@@ -445,6 +458,9 @@ impl GpuRadiation {
         g.queue.write_buffer(&g.b.cells, (g.room.tables()[2] * 4) as u64, bytemuck::cast_slice(&slots));
         g
     }
+
+    /// See `Kernels::build_apart`.
+    pub(crate) async fn build_kernels(&self) { self.kernels.build_apart().await }
 
     /// For the levels' windows beside the pool they run on, whose bricks it
     /// takes from there ([`radiate_all`]). It has room for none yet.

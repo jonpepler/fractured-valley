@@ -43,19 +43,69 @@ pre{overflow-x:auto;margin:.8rem 0 0;font:clamp(10.5px,3.05vw,14px)/1.45 ui-mono
   // the valleys to do, or none for all; those in `alone` on the processor alone.
   const drive = async ({ wasm, left, alone, ticks, lose }, tell) => {
     try {
-      // What the card was asked for, and why the browser took it away if it
-      // did: the engine hears only that its work never came back.
-      const ask = GPUAdapter.prototype.requestDevice
+      // What the card was asked for, how long each thing took it, and why the
+      // browser took it away if it did: the engine hears only that its work
+      // never came back. Watched until the first tick is over.
+      const ask = GPUAdapter.prototype.requestDevice, now = () => performance.now(), s = (ms) => `${(ms / 1000).toFixed(1)} s`
+      let watch = true, seen
+      // (The card takes things in order: each is timed from when it was asked
+      // for, or from the end of the one before if that was later.)
+      const done = (list, x) => { const t = now(); x.took = t - Math.max(x.asked, list.end ?? 0); x.end = list.end = t }
+      const slowest = (list) => `the slowest: ${[...list].filter((x) => x.took).sort((a, b) => b.took - a.took).slice(0, 5).map((x) => `${x.name} ${s(x.took)}`).join(', ')}`
+      // (Names in the order run, each with how often in a row.)
+      const jobs = (names) => names.reduce((o, n) => { if (o.at(-1)?.[0] === n) o.at(-1)[1]++; else o.push([n, 1]); return o }, []).map(([n, k]) => (k > 1 ? `${n} x${k}` : n))
       GPUAdapter.prototype.requestDevice = async function (d) {
-        const card = await ask.call(this, d), t0 = performance.now()
-        let built = 0, sent = 0, last = t0, lost = false
-        const make = card.createComputePipeline.bind(card), send = card.queue.submit.bind(card.queue)
-        card.createComputePipeline = (p) => { built++; return make(p) }
-        card.queue.submit = (c) => { sent++; last = performance.now(); if (sent === lose) { lost = true; card.destroy() } return send(c) }
+        const card = await ask.call(this, d), t0 = now(), shaders = [], batches = [], names = new WeakMap(), holds = new WeakMap()
+        let sent = 0, last = t0, built = 0, lost = false
+        seen = { shaders, batches }
+        const make = card.createComputePipeline.bind(card), send = card.queue.submit.bind(card.queue), encoder = card.createCommandEncoder.bind(card)
+        card.createComputePipeline = (p) => {
+          built++
+          if (!watch) return make(p)
+          const x = { name: p.label || p.compute.entryPoint, asked: now() }
+          shaders.push(x)
+          card.pushErrorScope('validation')
+          const made = make(p)
+          card.popErrorScope().then((e) => { done(shaders, x); if (e) tell({ stopped: `the graphics card: ${e.message}` }) }, () => {})
+          names.set(made, x.name)
+          return made
+        }
+        card.createCommandEncoder = (p) => {
+          const enc = encoder(p)
+          if (!watch) return enc
+          const run = [], begin = enc.beginComputePass.bind(enc), finish = enc.finish.bind(enc)
+          enc.beginComputePass = (q) => {
+            const pass = begin(q), set = pass.setPipeline.bind(pass), go = pass.dispatchWorkgroups.bind(pass)
+            let name = '?'
+            pass.setPipeline = (l) => { name = names.get(l) ?? '?'; set(l) }
+            pass.dispatchWorkgroups = (...n) => { run.push(name); go(...n) }
+            return pass
+          }
+          enc.finish = (q) => { const c = finish(q); holds.set(c, run); return c }
+          return enc
+        }
+        card.queue.submit = (c) => {
+          sent++
+          last = now()
+          if (sent === lose) { lost = true; card.destroy() }
+          send(c)
+          if (!watch) return
+          const x = { name: `batch ${sent}`, asked: last, run: [...c].flatMap((b) => holds.get(b) ?? []) }
+          batches.push(x)
+          card.queue.onSubmittedWorkDone().then(() => done(batches, x), () => {})
+        }
         card.lost.then((w) => {
           if (w.reason === 'destroyed' && !lost) return
-          const s = (ms) => `${(ms / 1000).toFixed(1)} s`, now = performance.now()
-          tell({ lost: `the browser took the card away (${w.reason}: ${w.message || 'no more said'})\n${s(now - t0)} after it was given, ${s(now - last)} after the last work sent;\n${built} shaders built, ${sent} batches of work sent` })
+          const t = now()
+          // (What was waited for is told it's over as the card goes.)
+          const stuck = (list) => list.find((x) => !x.end || x.end > t - 100)
+          const shader = stuck(shaders), batch = stuck(batches)
+          const lines = [`the browser took the card away (${w.reason}: ${w.message || 'no more said'})`, `${s(t - t0)} after it was given, ${s(t - last)} after the last work sent;`, `${built} shaders asked for, ${sent} batches of work sent`]
+          if (shader) lines.push(`STUCK ON SHADER ${shader.name}, asked for ${s(t - shader.asked)} before (${shaders.indexOf(shader)} were built)`)
+          if (batch) lines.push(`STUCK ON ${batch.name.toUpperCase()}, sent ${s(t - batch.asked)} before, ${batch.run.length} jobs:`, ...jobs(batch.run))
+          if (!shader && !batch) lines.push('nothing that was asked for was still to come')
+          lines.push(`shaders, ${slowest(shaders.filter((x) => x !== shader))}`, `work, ${slowest(batches.filter((x) => x !== batch))}`)
+          tell({ lost: lines.join('\n') })
         })
         return card
       }
@@ -64,10 +114,12 @@ pre{overflow-x:auto;margin:.8rem 0 0;font:clamp(10.5px,3.05vw,14px)/1.45 ui-mono
       left ??= all
       tell({ left })
       for (const i of left) {
-        const words = (s) => tell({ say: `${i + 1} of ${all.length}. ${s}`, at: i })
+        const words = (s) => { if (/tick [1-9]/.test(s)) watch = false; return tell({ say: `${i + 1} of ${all.length}. ${s}`, at: i }) }
+        watch = true
         if (alone.includes(i)) { tell({ alone: await wasm_bindgen.time_valley_cpu(i, ticks, words), did: i }); continue }
         const [card, table, same, everywhere, anywhere] = await wasm_bindgen.time_valley(i, ticks, words)
-        tell({ card, table, same, everywhere, anywhere, did: i })
+        const first = `its first tick: ${seen.shaders.length} shaders; ${slowest(seen.shaders)}\n${seen.batches.length} batches of work; ${slowest(seen.batches)}\n`
+        tell({ card, table: table + first, same, everywhere, anywhere, did: i })
       }
       const words = {}
       for (const same of [false, true]) for (const everywhere of [false, true]) for (const anywhere of [false, true]) words[[same, everywhere, anywhere]] = wasm_bindgen.last_words(same, everywhere, anywhere)

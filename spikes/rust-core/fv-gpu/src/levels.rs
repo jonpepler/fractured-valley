@@ -245,6 +245,8 @@ impl GpuLevels {
         let gone = free.fold([0, 0], |t, l| [t[0] + l.1.traffic.up, t[1] + l.1.traffic.back]);
         let mut lights: Vec<_> = lights.into_iter().flatten().collect();
         for l in &mut lights { l.1.max_bricks = l.1.max_bricks.min(self.max_window) }
+        // (They share their kernels.)
+        if let Some(l) = lights.first() { l.1.build_kernels().await }
         let mut lit: Vec<Lit> = lights.iter_mut().zip(windows.iter_mut()).map(|(l, x)| Lit { rad: &mut l.1, lo: x.window[0], world: x.world, light: x.light }).collect();
         let (done, waits) = radiate_all(&mut lit, sky, Some(Beside { pool: &mut self.pool, levels: lv, world: w })).await;
         for (x, _) in windows.iter_mut().zip(&done).filter(|(_, d)| !**d) { rad::radiate(x.world, sky, x.light) }
