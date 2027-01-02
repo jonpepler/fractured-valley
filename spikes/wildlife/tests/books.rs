@@ -14,7 +14,7 @@ fn founders(s: &mut Sim) {
         for j in 0..n {
             k += 1;
             let x = (k as i64 * 7919 % w as i64) as i32; let y = (k as i64 * 104_729 % h as i64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -67,10 +67,10 @@ fn dog_fox_provisions_the_vixen() {
     let vixen = s.place(FOX_I, true, 700, x, y);
     let dog = s.place(FOX_I, false, 700, x + 1_000, y);
     s.valley.tile_at_mut(x + 1_000, y).voles = 1_000_000;
-    { let a = &mut s.animals[0]; a.fat = FOX.fat_max_mg * 8 / 10; a.preg_n = 4; a.preg_due = s.tick + 5; }
-    s.animals[1].fat = FOX.fat_max_mg * 8 / 10;
+    { let a = &mut s.animals[0]; a.fat = FOX.body.fat_max_mg * 8 / 10; a.preg_n = 4; a.preg_due = s.tick + 5; }
+    s.animals[1].fat = FOX.body.fat_max_mg * 8 / 10;
     // (He has eaten: he feeds himself for the day before he takes food home, `brain::day_gut_pm`.)
-    s.animals[1].gut.0[Sub::Lean as usize] = FOX.gut_mg / 2;
+    s.animals[1].gut.0[Sub::Lean as usize] = FOX.food.gut_mg / 2;
     s.close_books();
     let mut b = Hunt(dog);
     for _ in 0..10 { s.step(&mut b); }
@@ -111,7 +111,7 @@ fn rabbit_kills_and_caches_keep_the_books() {
     s.place(FOX_I, false, 700, x + 8_000, y);
     s.place(HARE_I, false, 700, x + 8_000, y);
     for dy in -1..=1 { for dx in -1..=1 { s.valley.tile_at_mut(x + dx * 800, y + dy * 800).rabbits = 400_000; } }
-    s.animals[1].fat = FOX.fat_max_mg * 8 / 10;
+    s.animals[1].fat = FOX.body.fat_max_mg * 8 / 10;
     s.close_books();
     let mut b = Hunt;
     // The hare dies where the dog fox stands, as a carcass for him to feed on.
@@ -133,7 +133,7 @@ fn rabbit_kills_and_caches_keep_the_books() {
     assert_eq!(s.energy_gap(), 0);
 }
 
-/// A leveret taken by a hunter the valley does not have (`species::LEVERET_HUNTERS`) leaves no body for the foxes, and the books still close.
+/// A leveret taken by a hunter the valley does not have (`fv_kinds::Family::hunters`) leaves no body for the foxes, and the books still close.
 /// One dead of unknown causes leaves its body.
 #[test]
 fn leverets_taken_by_other_hunters_leave_no_body() {

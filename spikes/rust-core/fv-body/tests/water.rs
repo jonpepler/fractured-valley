@@ -90,7 +90,7 @@ fn the_switch(ticks: u64, all: bool) {
     }
 }
 
-/// Known gap (fv-soak/known-gaps/wo24-bodies.tsv): bodies don't lose water
+/// Known gap (fv-soak/known-gaps/wo34-animals.tsv): bodies don't lose water
 /// yet, as `Body::dries` is off for one with no mind that eats.
 #[test]
 #[should_panic(expected = "bodies don't lose water yet")]

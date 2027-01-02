@@ -16,6 +16,8 @@ fv-wounds = { path = "../fv-wounds" }
 cell-5cm = ["fv-core/cell-5cm"]
 
 [dev-dependencies]
+# tests/kinds.rs: the animals' sheets.
+fv-kinds = { path = "../fv-kinds" }
 # For examples/record_body.rs: the renderer, PNG stills, and fv-core with
 # its thread pool.
 fv-core = { path = "../fv-core" }

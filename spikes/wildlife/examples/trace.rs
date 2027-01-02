@@ -5,7 +5,7 @@ fn main() {
     let sp: u8 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(HARE_I);
     let n: u32 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let mut s = Sim::new(3, 60, 60);
-    s.place(sp, true, ALL[sp as usize].mature_d + 100, 200 * 8 * 10, 200 * 8 * 10);
+    s.place(sp, true, ALL[sp as usize].family.mature_d + 100, 200 * 8 * 10, 200 * 8 * 10);
     s.close_books();
     let mut b = MindBrain::new();
     b.adopt(&s);

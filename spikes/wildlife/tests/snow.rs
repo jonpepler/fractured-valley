@@ -12,7 +12,7 @@ fn winter(w: Winter, to: u32) -> (Sim, MindBrain) {
     let (vw, vh) = (s.valley.width_cm(), s.valley.height_cm());
     for (k, (sp, f)) in [(ROE_I, 6), (HARE_I, 8), (FOX_I, 2)].into_iter().flat_map(|(sp, n)| (0..n).map(move |j| (sp, j % 2 == 0))).enumerate() {
         let h = |i| fv_mind_lab::rng::hash(5, k as u64, i, 0xf0);
-        s.place(sp, f, ALL[sp as usize].mature_d + 200, (h(1) % vw as u64) as i32, (h(2) % vh as u64) as i32);
+        s.place(sp, f, ALL[sp as usize].family.mature_d + 200, (h(1) % vw as u64) as i32, (h(2) % vh as u64) as i32);
     }
     s.close_books();
     b.adopt(&s);

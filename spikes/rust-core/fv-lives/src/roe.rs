@@ -199,7 +199,7 @@ impl Roe {
         let fat = (b.store / Q_PER_UJ / FAT_UJ_PER_UG as i128) as i64;
         let gut = b.stomach_mass * 1000 / fv_body::drink::stomach_max(b);
         // (Protein isn't counted in the blocks: never short of it. \[gap\])
-        let hunger = brain::hunger_felt(ROE_I, fat / 1000 * 1000 / sp.fat_max_mg, 0, gut, self.sated);
+        let hunger = brain::hunger_felt(ROE_I, fat / 1000 * 1000 / sp.body.fat_max_mg, 0, gut, self.sated);
         let debt = (self.awake as i64 * 1000 / brain::SLEEP_DEBT_FULL as i64).min(1000) as i32;
         let body = ml::Body { x: here[0] as i32, y: here[1] as i32, hunger, pain: b.harm as i32, asleep: false, drowsy: brain::drowsy_at(ROE_I, doy, second / 15), hunger2: 0, rh: [0; 3], debt, lying: false };
         // (Worth a tick of eating `mg` a tile; and a full bite's, for what she got.)
@@ -228,7 +228,7 @@ impl Roe {
         // (A meal she couldn't get at, or that came to an end, paid nothing: said, so that she
         // can think better of it.)
         let at_it = match self.doing { Doing::Graze { to: None, .. } => true, Doing::Stand => matches!(self.chose, Action::Eat { .. }), _ => false };
-        let got = (self.got > 0 || at_it).then(|| weight * (self.got / sp.bite_mg).min(1000) * one);
+        let got = (self.got > 0 || at_it).then(|| weight * (self.got / sp.food.bite_mg).min(1000) * one);
         Sense { tick: self.time(), seed: self.seed, body, seen: food.iter().map(|f| f.2).collect(), cues: vec![], alarms: vec![], smell: vec![], worth: Some(Worth { of: food.iter().map(|f| (f.2.id, f.1 * one)).collect(), got, trip: None }) }
     }
 

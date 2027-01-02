@@ -1,7 +1,7 @@
 //! A dog fox feeds his mate and their cubs at the den, wherever he hunts: from late winter to the
 //! end of the cubs' milk days neither parent starves, no cub is lost to hunger, and the cubs
 //! stay where they were born while they live on milk.
-use fv_wildlife::{brain::MindBrain, sim::{Cause, Sim, DEN_D}, species::*, units::*};
+use fv_wildlife::{brain::MindBrain, sim::{Cause, Sim}, species::*, units::*};
 use std::collections::BTreeMap;
 
 #[test]
@@ -19,7 +19,7 @@ fn a_dog_fox_feeds_his_family_at_the_den() {
     s.animals[i].preg_due = s.tick + 14 * DAY;
     s.close_books();
     b.adopt(&s);
-    let end = s.day() + 14 + DEN_D - 1;
+    let end = s.day() + 14 + FOX.family.nest_d - 1;
     let mut born: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
     while s.day() < end {
         s.step(&mut b);
@@ -33,7 +33,7 @@ fn a_dog_fox_feeds_his_family_at_the_den() {
     println!("vixen {:?} and dog {:?} per mille of their most fat; he brought her {brought} g", fat(vixen), fat(dog));
     assert!(fat(vixen).is_some() && fat(dog).is_some(), "pick a seed in which no accident takes a parent: this is about feeding");
     assert_eq!(born.len(), 5);
-    // (Accidents and disease may still take one, `species::BG_DEATH_PPM`.)
+    // (Accidents and disease may still take one, `fv_kinds::Family::other_deaths_ppm`.)
     let lost: Vec<_> = s.diag.life.iter().filter(|e| e.sp == FOX_I && e.cause == Some(Cause::Hunger)).collect();
     assert!(lost.is_empty(), "{lost:?}");
     assert!(brought > 2_000, "he brought her {brought} g");

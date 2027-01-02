@@ -3,7 +3,7 @@
 //! pools, tiles, carcasses and the air; nothing is created. Energy is the pools' chemical energy
 //! by composition; what leaves as respiration is counted as heat.
 
-use crate::species::{Species, ALL};
+use crate::species::{Kind, ALL};
 use crate::units::*;
 
 /// What the body is doing this tick: set by the animal's mind layer (`crate::brain`).
@@ -80,9 +80,9 @@ pub struct Animal {
 }
 
 impl Animal {
-    pub fn species(&self) -> &'static Species { &ALL[self.sp as usize] }
+    pub fn species(&self) -> &'static Kind { ALL[self.sp as usize] }
     pub fn age_d(&self, tick: u32) -> u32 { tick.saturating_sub(self.born) / crate::units::DAY }
-    pub fn mature(&self, tick: u32) -> bool { self.age_d(tick) >= self.species().mature_d }
+    pub fn mature(&self, tick: u32) -> bool { self.age_d(tick) >= self.species().family.mature_d }
     /// All matter in this body.
     pub fn mass(&self) -> Mass {
         let mut m = self.gut;
@@ -94,9 +94,9 @@ impl Animal {
         m
     }
     /// Condition: fat as a share of the species' most (per mille).
-    pub fn condition(&self) -> i64 { self.fat * 1000 / self.species().fat_max_mg.max(1) }
+    pub fn condition(&self) -> i64 { self.fat * 1000 / self.species().body.fat_max_mg.max(1) }
     /// The digestible protein this body needs a day (µg), by its lean.
-    pub fn protein_day_ug(&self) -> i64 { let s = self.species(); (crate::species::PROTEIN_MG_D[self.sp as usize] * 1000 * self.lean / s.lean_mg.max(1)).max(1) }
+    pub fn protein_day_ug(&self) -> i64 { let s = self.species(); (s.body.protein_mg_day * 1000 * self.lean / s.body.lean_mg.max(1)).max(1) }
     /// Take in `mg` of food kind `fk` (`brain::NFK`): its digestible protein counts toward the need.
     pub fn eat_protein(&mut self, fk: usize, mg: i64) {
         self.protein_ug = (self.protein_ug + mg * crate::species::protein_pm(self.sp, fk)).min(self.protein_day_ug() * 2);
@@ -160,15 +160,15 @@ pub fn digest(a: &mut Animal, tick: u32, f: &mut Flows) {
         // five of them emptied the vixen in four days; a great tit ate 22 g of seed a day, 3.6 times its need, and
         // burnt the rest. As fed, a newborn cub takes about 200 kJ a day and one of five weeks 1.0 MJ, against 30 g of
         // milk per 100 g of cub a day (Ahlstrom & Wamberg 2000) and 250 kcal a cub at the peak [S, second-hand].)
-        let share = g * 693 / 1000 / sp.gut_half_ticks;
+        let share = g * 693 / 1000 / sp.food.gut_half_ticks;
         if share < MIN_PASS {
-            let every = (MIN_PASS * 1000 * sp.gut_half_ticks / (g * 693)).max(1);
+            let every = (MIN_PASS * 1000 * sp.food.gut_half_ticks / (g * 693)).max(1);
             if (tick as i64 + a.id as i64) % every != 0 { continue; }
         }
         let passed = share.max(MIN_PASS).min(g);
         a.gut.0[sub as usize] -= passed;
         // Fat (milk, and the fat of meat) is digested almost whole by any mammal or bird [U: 95 %].
-        let assim = match sub { Sub::Plant => crate::species::plant_digest_pm(a.sp, crate::world::month_of(tick / DAY % YEAR_D)), Sub::Fat => 950, _ => sp.assim_meat };
+        let assim = match sub { Sub::Plant => crate::species::plant_digest_pm(a.sp, crate::world::month_of(tick / DAY % YEAR_D)), Sub::Fat => 950, _ => sp.food.keeps_meat_pm };
         let kept = passed * assim / 1000;
         a.absorbed.0[sub as usize] += kept;
         f.dung.0[sub as usize] += passed - kept;
@@ -182,21 +182,21 @@ pub fn digest(a: &mut Animal, tick: u32, f: &mut Flows) {
         f.heat += e - fat * ef;
     }
     // Fat above the species' most is respired (a body can't store more).
-    if a.fat > sp.fat_max_mg { let x = a.fat - sp.fat_max_mg; a.fat -= x; f.air += x; f.heat += x * ef; }
+    if a.fat > sp.body.fat_max_mg { let x = a.fat - sp.body.fat_max_mg; a.fat -= x; f.air += x; f.heat += x * ef; }
 }
 
 /// Growth of the young: fat becomes lean at 75 % energy efficiency, at most at the pace measured in the wild for its size
-/// (`species::GROWN_PM`). It pays for each mg from its own fat and protein: below 150 per mille of its fat it doesn't grow.
+/// (`fv_kinds::Family::grown_pm`). It pays for each mg from its own fat and protein: below 150 per mille of its fat it doesn't grow.
 pub fn grow(a: &mut Animal, milk: bool, tick: u32, f: &mut Flows) {
     let sp = a.species();
     // Condition judged against the most fat a body of this size holds: against the adult's, a
     // young never reached 150‰ on milk (a fox cub needed 135 g of fat) and so never grew.
-    let cap = (sp.fat_max_mg * a.lean / sp.lean_mg.max(1)).max(1);
-    if a.lean >= sp.lean_mg || a.fat * 1000 / cap < 150 { return; }
+    let cap = (sp.body.fat_max_mg * a.lean / sp.body.lean_mg.max(1)).max(1);
+    if a.lean >= sp.body.lean_mg || a.fat * 1000 / cap < 150 { return; }
     // The pace measured in the wild for one of its size (`species::grow_mg`), so one that has gone hungry falls behind and goes on from
     // there; fractions of a mg are kept by spreading them over the ticks.
     let per_tick = crate::species::grow_mg(a.sp, a.lean, tick.wrapping_sub(a.born));
-    let mut lean_add = per_tick.min(sp.lean_mg - a.lean);
+    let mut lean_add = per_tick.min(sp.body.lean_mg - a.lean);
     // New tissue is built of protein eaten, not of fat alone. (Young on milk: milk is booked as the
     // mother's fat, so its protein can't be counted, and is taken as enough.)
     if !milk { lean_add = lean_add.min(a.protein_ug.max(0) / crate::species::LEAN_PROTEIN_UG); }
@@ -238,44 +238,44 @@ pub const NEST_GROW_D: i64 = 15;
 /// field rate a chick hatched at midnight starved before its parents could see to feed it.
 pub const NEST_BASAL_PM: i64 = 370;
 pub fn nestling_burn_pm(a: &Animal, tick: u32) -> i64 {
-    let (d, fledge) = (a.age_d(tick) as i64, crate::brain::NESTLING_D as i64);
-    if a.species().plan != crate::species::Plan::Bird || d >= fledge { return 1000; }
+    let (d, fledge) = (a.age_d(tick) as i64, a.species().family.nest_d as i64);
+    if a.species().body.plan != crate::species::Plan::Bird || d >= fledge { return 1000; }
     NEST_BASAL_PM * (250 + 750 * d / fledge) / 1000
 }
 
 /// The resting and moving burn for one tick, then take it from the pools.
 pub fn metabolise(a: &mut Animal, tick: u32, moved_cm: i64, f: &mut Flows) {
     let sp = a.species();
-    let rest = sp.burn_mj_tick(a.lean) * nestling_burn_pm(a, tick) / 1000;
-    // Less asleep or lying up than up and about (`species::BURN_PM`); locomotion is paid per cm moved,
+    let rest = crate::species::burn_mj_tick(sp, a.lean) * nestling_burn_pm(a, tick) / 1000;
+    // Less asleep or lying up than up and about (`fv_kinds::Body::burn_pm`); locomotion is paid per cm moved,
     // scaled to the body's size.
     let how = match a.intent { Intent::Sleep => 0, Intent::Rest | Intent::Alert => 1, _ => 2 };
-    let base = rest * crate::species::BURN_PM[a.sp as usize][how] / 1000 * crate::species::season_pm(a.sp, crate::world::month_of(tick / DAY % YEAR_D)) / 1000;
-    let moving = sp.cot_mj_cm * moved_cm * a.lean / sp.lean_mg.max(1);
+    let base = rest * a.species().body.burn_pm[how] / 1000 * crate::species::season_pm(a.sp, crate::world::month_of(tick / DAY % YEAR_D)) / 1000;
+    let moving = sp.body.walk_mj_cm * moved_cm * a.lean / sp.body.lean_mg.max(1);
     a.owed_mj += base + moving;
     burn(a, f);
 }
 
 /// Starved: no fat (or no protein: under a mg of lean's worth in hand), and lean fallen below the species' share of the most it had.
 pub fn starved(a: &Animal) -> bool {
-    (a.fat == 0 || a.protein_ug < crate::species::LEAN_PROTEIN_UG) && a.lean * 1000 < a.lean_peak * a.species().starve_lean
+    (a.fat == 0 || a.protein_ug < crate::species::LEAN_PROTEIN_UG) && a.lean * 1000 < a.lean_peak * a.species().body.starve_lean_pm
 }
 
 /// A newborn's body, built from matter taken out of the mother's pregnancy pool.
 pub fn newborn(id: u32, sp: u8, female: bool, tick: u32, x: i32, y: i32, mother: u32, lean: i64, fat: i64) -> Animal {
-    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, absorbed: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, protein_ug: crate::species::PROTEIN_MG_D[sp as usize] * 1000 * lean / ALL[sp as usize].lean_mg.max(1), load: Mass::ZERO, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
+    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, absorbed: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, protein_ug: ALL[sp as usize].body.protein_mg_day * 1000 * lean / ALL[sp as usize].body.lean_mg.max(1), load: Mass::ZERO, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
         broods: 0, brood_year: 0, mother: Some(mother), intent: Intent::Rest, moved: 0, phase: 0, heading: 0, wounds: 0 }
 }
 
 #[cfg(test)]
 mod burn_tests {
     use super::*;
-    use crate::species::{ALL, BURN_PM, FOX_I, HARE_I, ROE_I};
+    use crate::species::{ALL, FOX_I, HARE_I, ROE_I};
 
     /// A day at `up` hours on its feet, with 5 km walked in them, and the rest asleep or lying up: kJ.
     fn day_kj(sp: u8, up: i64) -> i64 {
-        let s = &ALL[sp as usize];
-        let mut a = newborn(1, sp, true, 0, 0, 0, 0, s.lean_mg, s.fat_max_mg);
+        let s = ALL[sp as usize];
+        let mut a = newborn(1, sp, true, 0, 0, 0, 0, s.body.lean_mg, s.body.fat_max_mg);
         a.mother = None;
         let e0 = a.mass().energy();
         let mut heat = 0;
@@ -283,7 +283,7 @@ mod burn_tests {
         for t in 0..day {
             a.intent = if t < day - up { if t % 2 == 0 { Intent::Sleep } else { Intent::Rest } } else { Intent::Walk { x: 0, y: 0 } };
             let mut f = Flows::default();
-            metabolise(&mut a, s.wean_d * DAY * 10 + t as u32, if t < day - up { 0 } else { 500_000 / up }, &mut f);
+            metabolise(&mut a, s.family.wean_d * DAY * 10 + t as u32, if t < day - up { 0 } else { 500_000 / up }, &mut f);
             heat += f.heat;
         }
         assert_eq!(e0 - a.mass().energy(), heat);
@@ -292,24 +292,24 @@ mod burn_tests {
 
     /// Fed all it wants, or short on two days of three, for `days`: its lean, as a share of all it gains from birth to grown (per mille), by day.
     fn grown(sp: u8, days: u32, hungry: bool) -> Vec<i64> {
-        let s = &ALL[sp as usize];
-        let mut a = newborn(1, sp, true, 0, 0, 0, 0, s.born_lean_mg, s.fat_max_mg);
+        let s = ALL[sp as usize];
+        let mut a = newborn(1, sp, true, 0, 0, 0, 0, s.family.born_lean_mg, s.body.fat_max_mg);
         (0..=days).map(|d| {
             for t in d * DAY..(d + 1) * DAY {
-                a.fat = if hungry && d % 3 != 0 { 0 } else { s.fat_max_mg };
+                a.fat = if hungry && d % 3 != 0 { 0 } else { s.body.fat_max_mg };
                 if t < days * DAY { grow(&mut a, true, t, &mut Flows::default()); }
                 if t == d * DAY { a.intent = Intent::Rest; }
             }
-            (a.lean - s.born_lean_mg) * 1000 / (s.lean_mg - s.born_lean_mg)
+            (a.lean - s.family.born_lean_mg) * 1000 / (s.body.lean_mg - s.family.born_lean_mg)
         }).collect()
     }
 
     /// Well fed, the young weigh at each age what wild ones were found to weigh, within the papers' own spread. Weights are turned into shares of
-    /// the gain from birth to grown, as lean here (`species::GROWN_PM` for the sources).
+    /// the gain from birth to grown, as lean here (`fv_kinds::Family::grown_pm` for the sources).
     /// - Hare: 107 g at birth and the weights that Pielowski's daily gains add up to; 342 g SD of 3,870 at 240 days, 9 %.
     /// - Fox: cubs of 23 to 30 days 1.3 kg (0.8 to 1.7); the middle of the male and female lines of Pagh et al. at 60, 150 and 200 days; a
     ///   year old 7.2 and 5.9. The spread: half the difference between the sexes, about 0.7 kg from 150 days, and the cubs' own range.
-    /// - Roe [approx]: 148 g a day in the first month; the rest in `GROWN_PM`.
+    /// - Roe [approx]: 148 g a day in the first month; the rest in its sheet.
     #[test]
     fn the_young_weigh_what_wild_ones_do() {
         let kg = |sp: u8, at: &[(u32, f64, f64)], birth: f64, full: f64| {
@@ -339,11 +339,11 @@ mod burn_tests {
     }
 
     /// Each one's day costs what was measured, or built from measured parts, within a tenth, moving about
-    /// included; and lying up all day costs its measured resting rate (`species::BURN_PM`).
+    /// included; and lying up all day costs its measured resting rate (`fv_kinds::Body::burn_pm`).
     #[test]
     fn a_day_costs_what_was_measured() {
         for (sp, up, day, rest) in [(ROE_I, 10, 6_360, 5_370), (HARE_I, 11, 1_980, 990), (FOX_I, 10, 2_140, 1_220)] {
-            let (kj, at_rest) = (day_kj(sp, up), ALL[sp as usize].fmr_j_day * BURN_PM[sp as usize][1] / 1_000_000);
+            let (kj, at_rest) = (day_kj(sp, up), ALL[sp as usize].body.field_j_day * ALL[sp as usize].body.burn_pm[1] / 1_000_000);
             println!("{}: {kj} kJ a day of {day}, {at_rest} at rest of {rest}", ALL[sp as usize].name);
             assert!((kj - day).abs() * 10 <= day, "{} {kj} kJ", ALL[sp as usize].name);
             assert!((at_rest - rest).abs() * 100 <= rest, "{at_rest} kJ at rest");

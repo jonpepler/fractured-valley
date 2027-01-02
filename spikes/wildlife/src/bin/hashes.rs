@@ -17,7 +17,7 @@ fn run(seed: u64, days: u32, open_edge: bool) -> Sim {
         for j in 0..n {
             k += 1;
             let x = (k as i64 * 7919 % w as i64) as i32; let y = (k as i64 * 104_729 % h as i64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -36,7 +36,7 @@ fn run_minds(seed: u64, cover: bool) -> (Sim, MindBrain) {
         for j in 0..n {
             k += 1;
             let x = (k as i64 * 7919 % w as i64) as i32; let y = (k as i64 * 104_729 % h as i64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();

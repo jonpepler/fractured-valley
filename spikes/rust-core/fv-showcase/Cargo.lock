@@ -346,6 +346,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-game"
+version = "0.0.0"
+dependencies = [
+ "fv-body",
+ "fv-core",
+ "fv-rot",
+]
+
+[[package]]
+name = "fv-kinds"
+version = "0.0.0"
+
+[[package]]
 name = "fv-mind-lab"
 version = "0.0.0"
 dependencies = [
@@ -434,6 +447,7 @@ dependencies = [
  "fv-body",
  "fv-core",
  "fv-draw",
+ "fv-game",
  "fv-rot",
  "fv-sound",
  "fv-speech",
@@ -456,6 +470,7 @@ name = "fv-wildlife"
 version = "0.0.0"
 dependencies = [
  "fv-draw",
+ "fv-kinds",
  "fv-mind-lab",
  "fv-rot-rates",
 ]

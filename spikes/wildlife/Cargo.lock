@@ -23,6 +23,10 @@ name = "fv-draw"
 version = "0.0.0"
 
 [[package]]
+name = "fv-kinds"
+version = "0.0.0"
+
+[[package]]
 name = "fv-mind-lab"
 version = "0.0.0"
 dependencies = [
@@ -54,6 +58,7 @@ name = "fv-wildlife"
 version = "0.0.0"
 dependencies = [
  "fv-draw",
+ "fv-kinds",
  "fv-mind-lab",
  "fv-rot-rates",
  "fv-weather",

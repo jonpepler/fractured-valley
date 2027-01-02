@@ -92,7 +92,7 @@ fn a_leveret_that_slips_the_strike_pays_for_its_run() {
         let Some(h) = s.index_of(b.0.hare).map(|h| &s.animals[h]) else { continue };
         let ran = (h.x - 60_000).abs();
         assert!(ran > 500, "seed {seed}: it ran {ran} cm");
-        assert!(h.owed_mj >= h.species().cot_mj_cm * ran as i64 * h.lean / h.species().lean_mg, "seed {seed}: it ran {ran} cm and owes {} mJ", h.owed_mj);
+        assert!(h.owed_mj >= h.species().body.walk_mj_cm * ran as i64 * h.lean / h.species().body.lean_mg, "seed {seed}: it ran {ran} cm and owes {} mJ", h.owed_mj);
         slipped += 1;
     }
     assert!(slipped > 3, "{slipped} slipped the strike");

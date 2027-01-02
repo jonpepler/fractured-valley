@@ -15,7 +15,7 @@
 //!   tables.
 
 use crate::sim::{Sim, Stats};
-use crate::species::{ALL, FOX_I, HARE_I, ROE_I, TIT_I};
+use crate::species::{N, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
 use crate::world::Habitat;
 use std::collections::HashMap;
@@ -35,28 +35,18 @@ pub const BURN_IN_YEARS: usize = 5;
 // Habitat areas
 // ---------------------------------------------------------------------------------------------
 
-/// Is this habitat suitable for the species (for density per km² of suitable habitat)?
-/// Roe: wood, scrub, meadow, open. Hare: open, meadow. Fox: all land. Tit: wood and scrub.
-pub fn suitable(sp: u8, h: Habitat) -> bool {
-    use Habitat::*;
-    match sp {
-        ROE_I => matches!(h, Wood | Scrub | Meadow | Open),
-        HARE_I => matches!(h, Open | Meadow),
-        FOX_I => h != Water,
-        TIT_I => matches!(h, Wood | Scrub),
-        _ => false,
-    }
-}
+/// Is this habitat suitable for the species (for density per km² of suitable habitat)? `fv_kinds::Marks::lives_in`.
+pub fn suitable(sp: u8, h: Habitat) -> bool { crate::species::ALL.get(sp as usize).is_some_and(|k| k.marks.lives_in[h as usize]) }
 
 /// Areas (km²): the whole valley and the suitable habitat per species.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Areas { pub valley_km2: f64, pub habitat_km2: [f64; 4] }
+pub struct Areas { pub valley_km2: f64, pub habitat_km2: [f64; N] }
 impl Areas {
     pub fn of(sim: &Sim) -> Areas {
         let v = &sim.valley;
         let tile_km2 = TILE_M2 as f64 / 1.0e6;
-        let mut hab = [0f64; 4];
-        for t in &v.tiles { for sp in 0..4u8 { if suitable(sp, t.hab) { hab[sp as usize] += tile_km2; } } }
+        let mut hab = [0f64; N];
+        for t in &v.tiles { for sp in 0..N as u8 { if suitable(sp, t.hab) { hab[sp as usize] += tile_km2; } } }
         Areas { valley_km2: (v.w as f64) * (v.h as f64) * tile_km2, habitat_km2: hab }
     }
 }
@@ -66,7 +56,7 @@ impl Areas {
 // ---------------------------------------------------------------------------------------------
 
 /// Living animals by species: `[juveniles, adults]`.
-pub type DayCount = [[u32; 2]; 4];
+pub type DayCount = [[u32; 2]; N];
 
 /// One year's record.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,7 +64,7 @@ pub struct YearRec {
     /// Year index (0-based, `Sim::year`).
     pub year: u32,
     /// Adults per species on [`CENSUS_DOY`] (None if recording did not cover that day).
-    pub census: Option<[u32; 4]>,
+    pub census: Option<[u32; N]>,
     /// At the census: fox live biomass and prey live biomass (g), by [`biomass`].
     pub fox_g: f64,
     pub prey_g: f64,
@@ -82,11 +72,11 @@ pub struct YearRec {
     pub fox_before_g: f64,
     pub prey_before_g: f64,
     /// Flux over the year, from `Sim::stats` deltas between recorded days.
-    pub births: [u32; 4],
+    pub births: [u32; N],
     /// Deaths by species and cause (Hunger, Age, Killed, Left-is-unused: see `left`).
-    pub deaths: [[u32; 4]; 4],
-    pub arrived: [u32; 4],
-    pub left: [u32; 4],
+    pub deaths: [[u32; 4]; N],
+    pub arrived: [u32; N],
+    pub left: [u32; N],
 }
 
 /// One animal's home range in one year, for one age class.
@@ -120,7 +110,7 @@ pub struct Recorder {
     pub years: Vec<YearRec>,
     pub ranges: Vec<HomeRange>,
     /// The most days on end with none of each species in the valley, if known (from the daily rows of a long run).
-    pub longest_absence: Option<[u32; 4]>,
+    pub longest_absence: Option<[u32; N]>,
     tracks: HashMap<(u32, bool), Track>,
     last_stats: Stats,
     last_day: Option<u32>,
@@ -161,7 +151,7 @@ impl Recorder {
         if self.first_day.is_none() { self.first_day = Some(day); }
 
         // Counts and fixes.
-        let mut c: DayCount = [[0; 2]; 4];
+        let mut c: DayCount = [[0; 2]; N];
         let take_fix = day % self.fix_every == 0;
         for a in &sim.animals {
             let adult = a.mature(tick);
@@ -176,7 +166,7 @@ impl Recorder {
         // Flux since the last record.
         let s = &sim.stats; let l = &self.last_stats;
         let yr = year_mut(&mut self.years, year);
-        for sp in 0..4 {
+        for sp in 0..N {
             yr.births[sp] += s.births[sp] - l.births[sp];
             yr.arrived[sp] += s.arrived[sp] - l.arrived[sp];
             yr.left[sp] += s.left[sp] - l.left[sp];
@@ -186,8 +176,8 @@ impl Recorder {
 
         // The census.
         if doy == self.census_doy {
-            let mut n = [0u32; 4];
-            for sp in 0..4 { n[sp] = c[sp][1]; }
+            let mut n = [0u32; N];
+            for sp in 0..N { n[sp] = c[sp][1]; }
             let ((fox_g, prey_g), (fox_before_g, prey_before_g)) = (biomass(sim), biomass_before(sim));
             let yr = year_mut(&mut self.years, year);
             yr.census = Some(n); yr.fox_g = fox_g; yr.prey_g = prey_g; yr.fox_before_g = fox_before_g; yr.prey_before_g = prey_before_g;
@@ -224,9 +214,9 @@ impl Recorder {
 
     /// Evaluate the gates for this run. `n_star`: carrying capacity per species from the books, if
     /// known (the explosion gate is n/a without it).
-    pub fn report(&self, seed: u64, n_star: Option<[f64; 4]>) -> GateReport {
-        let mut species = Vec::with_capacity(4);
-        for sp in 0..4u8 {
+    pub fn report(&self, seed: u64, n_star: Option<[f64; N]>) -> GateReport {
+        let mut species = Vec::with_capacity(N);
+        for sp in 0..N as u8 {
             let series = self.census(sp);
             let ns: Vec<f64> = series.iter().map(|p| p.1).collect();
             let st = PopStats::of_with(&ns, n_star.map(|a| a[sp as usize]), self.burn_in);
@@ -240,14 +230,14 @@ impl Recorder {
             let adult_hr: Vec<&HomeRange> = self.ranges.iter().filter(|r| r.sp == sp && r.adult).collect();
             let kde: Vec<f64> = adult_hr.iter().map(|r| r.kde95_km2 / scale).collect();
             let mcp: Vec<f64> = adult_hr.iter().map(|r| r.mcp95_km2 / scale).collect();
-            let g = &GATES[sp as usize];
+            let g = gate(sp);
             let mut checks = vec![
                 Check::range("density", dens_hab, g.density.0, g.density.1),
                 Check::range("home range (kernel median)", quartiles(&kde).map(|q| q.1), g.home_range.0, g.home_range.1),
                 Check::max("CV", st.cv, g.cv_max),
                 Check::max("|trend|", st.trend.map(f64::abs), 0.07),
                 // **Extinction (lead's ruling, 24 Dec 2026):** a species may be missing for up to a year. The open edge
-                // (`sim::EDGE`) brings animals in at fixed rates that take no account of who is here, for foxes about 2.3
+                // (`fv_kinds::Edge`) brings animals in at fixed rates that take no account of who is here, for foxes about 2.3
                 // young a year, September to February, two males to a female: that is how land round a valley
                 // refills it, and it is **purely modelled border inflow**, not a rescue. So a spell without a species is
                 // reported each time (`examples/gate_report.rs`) and fails past a year. (Without daily rows, by the
@@ -544,12 +534,12 @@ pub struct Gate {
     /// max/min over years 6–20 (large herbivores 5, small mammals 20).
     pub amplitude_max: Option<f64>,
 }
-pub const GATES: [Gate; 4] = [
-    Gate { density: (4.5, 74.0), home_range: (0.3, 2.0), cv_max: 0.6, amplitude_max: Some(5.0) },
-    Gate { density: (3.0, 70.0), home_range: (0.1, 0.5), cv_max: 1.0, amplitude_max: Some(20.0) },
-    Gate { density: (0.5, 3.0), home_range: (0.5, 10.0), cv_max: 0.8, amplitude_max: None },
-    Gate { density: (50.0, 300.0), home_range: (0.3, 2.3), cv_max: 1.0, amplitude_max: None },
-];
+/// A sheet's marks (`fv_kinds::Marks`) as gates.
+pub fn gate(sp: u8) -> Gate {
+    let m = &crate::species::ALL[sp as usize].marks;
+    let th = |(a, b): (i64, i64)| (a as f64 / 1000.0, b as f64 / 1000.0);
+    Gate { density: th(m.per_km2_milli), home_range: th(m.range_milli), cv_max: m.spread_pm as f64 / 1000.0, amplitude_max: m.most_over_least.map(|x| x as f64) }
+}
 /// Carbone & Gittleman 2002, *Science* 295: 2273-2276 [V, abstract; methods from a search's extract]: carnivore biomass ≈ 0.9 % of prey biomass
 /// (gate: within ×3 [U]). Their prey biomass is body weight times density, of the common prey, mostly 70 % or more of the diet. No season was
 /// found stated; ours is late winter, when prey is fewest. Red foxes are not among the 11 species of the later set (Carbone et al. 2011,

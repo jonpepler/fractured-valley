@@ -42,7 +42,7 @@ fn main() {
             k += 1;
             let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
             let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -54,7 +54,7 @@ fn main() {
             std::fs::write(dir.join(format!("day-{}.bin", s.doy())), save_run(&s, &b)).unwrap();
         }
         for _ in 0..DAY { s.step(&mut b); }
-        let counts: Vec<String> = (0..4u8).map(|sp| format!("{} {}", ALL[sp as usize].name, s.count(sp))).collect();
+        let counts: Vec<String> = (0..fv_wildlife::species::N as u8).map(|sp| format!("{} {}", ALL[sp as usize].name, s.count(sp))).collect();
         eprintln!("doy {:3} {:6.1}s: {} | thinks {} | kills {:?} | gap {} {}", s.doy(), t0.elapsed().as_secs_f64(), counts.join(", "), b.thinks, s.stats.kills, s.mass_gap(), s.energy_gap());
     }
     let _ = EPOCH;

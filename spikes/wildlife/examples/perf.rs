@@ -20,7 +20,7 @@ fn main() {
         for j in 0..(per_km2 * km2).max(2) {
             k += 1;
             let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32; let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -67,7 +67,7 @@ fn main() {
         }
         if (d + 1) % every == 0 || d + 1 == days {
             let mut line = format!("day {:3} {:6.3}s/day:", d + 1, t.elapsed().as_secs_f64());
-            for sp in 0..4u8 {
+            for sp in 0..fv_wildlife::species::N as u8 {
                 let v: Vec<_> = s.animals.iter().filter(|a| a.sp == sp).collect();
                 let c = if v.is_empty() { 0 } else { v.iter().map(|a| a.condition()).sum::<i64>() / v.len() as i64 };
                 line += &format!(" {}:{} c{}", &ALL[sp as usize].name[..3], v.len(), c);
@@ -82,13 +82,13 @@ fn main() {
     let decides = (b.thinks + b.idles).max(1);
     println!("steps {step_s:.2}s over {days} days = {:.3}s/day; {:.0} ns/animal-tick; thinks {:.1}% of animal-ticks; state hash {:016x}",
         step_s / days as f64, step_s * 1e9 / decides as f64, b.thinks as f64 * 100.0 / decides as f64, s.state_hash());
-    for sp in 0..4 { let r = tally[sp]; let n = r[0].max(1) as f64;
+    for sp in 0..fv_wildlife::species::N { let r = tally[sp]; let n = r[0].max(1) as f64;
         let bb = bouts[sp];
         println!("  {:10} asleep {:4.1}%  foraging {:4.1}%  moving {:4.1}%  | sleeps ended {} mean {:.1} h longest {:.1} h", ALL[sp].name, r[1] as f64 * 100.0 / n, r[2] as f64 * 100.0 / n, r[3] as f64 * 100.0 / n,
             bb[0], bb[1] as f64 / bb[0].max(1) as f64 / 240.0, bb[2] as f64 / 240.0); }
     // Travel per animal-day and 95 % home ranges (animals with at least 10 days of fixes; ha).
     let alive: std::collections::BTreeMap<u32, u8> = s.animals.iter().map(|a| (a.id, a.sp)).collect();
-    for sp in 0..4u8 {
+    for sp in 0..fv_wildlife::species::N as u8 {
         let ad = ticks_of[sp as usize] as f64 / DAY as f64;
         let mut mcp = vec![]; let mut kde = vec![];
         for (id, f) in &fixes { if alive.get(id) == Some(&sp) && f.len() >= 240 { mcp.push(fv_wildlife::measure::mcp95_area(f) / 1e8); kde.push(fv_wildlife::measure::kde95_area(f) / 1e8); } }

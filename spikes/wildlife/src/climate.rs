@@ -53,19 +53,6 @@ pub fn snow_on(w: Winter, day: u32) -> Snow {
     }
 }
 
-/// How high the chest is off the ground (cm), by species: snow this deep has to be ploughed through.
-/// Roe 40 [S, second-hand: a Polish study]; hare 22 [U]; fox 34 [D: foxes start to wallow at 20 cm
-/// (Halpin & Bissonette 1988 [S, second-hand]), the wrist joint in deer, 58 % of the chest height
-/// (Parker et al. 1984 [S])]. Birds don't walk in it.
-const CHEST_CM: [i64; 4] = [40, 22, 34, 0];
-/// The deepest each sinks (cm): deer to the ground; a fox 4 (Pozzanghera et al. 2016, *Can. J. Zool.*
-/// 94: 697-705 [S, read]: red fox prints in Alaska 4.1 ± 0.2 cm deep, in snow of 28-44 cm on average;
-/// where they walked, which leans to firm snow); a hare 10 [U: broad furred feet;
-/// labelled gap: a source is to be found, since it sets who starves in a hard winter: a hare pays twice as much to walk at this depth].
-/// (It was 20 for a fox,
-/// the deepest prints of Halpin & Bissonette 1988, not the usual ones: foxes then paid 2.9 times as
-/// much to walk, and starved within a fortnight of the first deep snow.)
-const SINK_CM: [i64; 4] = [i64::MAX, 10, 4, 0];
 /// **What walking in snow costs** (tenths of a per cent more than on bare ground), by how far the leg
 /// sinks as a share of the chest height, every 10 %: (0.71 + 2.6 (ρ − 0.2)) x e^((0.0191 + 0.016
 /// (ρ − 0.2)) x) per cent at x per cent (Parker, Robbins & Hanley 1984, *J. Wildl. Manage.* 48:
@@ -75,7 +62,8 @@ const COST: [i64; 11] = [0, 119, 293, 541, 888, 1365, 2015, 2892, 4065, 5625, 76
 
 /// The cost of moving through the snow, per mille of the cost on bare ground.
 pub fn walk_pm(sp: u8, s: Snow) -> i64 {
-    let (chest, sink) = (CHEST_CM[sp as usize], s.cm.min(SINK_CM[sp as usize]));
+    let b = &crate::species::ALL[sp as usize].body;
+    let (chest, sink) = (b.chest_cm, s.cm.min(b.sink_cm));
     if chest == 0 || sink <= 0 { return 1000; }
     let x = (sink * 100 / chest).min(100);
     let i = (x / 10) as usize;
@@ -101,7 +89,7 @@ const POUNCE_CRUST_CM: i64 = 15;
 /// beech mast].
 #[inline]
 pub fn reach_pm(sp: u8, fk: usize, s: Snow) -> i64 {
-    if s.cm <= 0 || sp == crate::species::TIT_I { return 1000; }
+    if s.cm <= 0 || crate::species::ALL[sp as usize].body.plan == crate::species::Plan::Bird { return 1000; }
     match fk {
         0 | 2 | 4 => (LOW_PLANTS_CM - s.cm).max(0) * 1000 / LOW_PLANTS_CM,
         3 => { let most = if s.crust { POUNCE_CRUST_CM } else { POUNCE_CM }; (most - s.cm).max(0) * 1000 / most }

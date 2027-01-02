@@ -16,7 +16,7 @@
 use fv_wildlife::{brain::MindBrain, sim::Sim, species::*, units::*};
 
 /// Ours stand on one spot and take voles from it at a rate set by how many there are, so they hardly walk. Nor do they pay for the walk:
-/// `BURN_PM` holds a day's burn less 5 km of walking, which is paid by the centimetre moved.
+/// `Body::burn_pm` holds a day's burn less 5 km of walking, which is paid by the centimetre moved.
 ///
 /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
 #[test]
@@ -59,7 +59,7 @@ fn a_hare_walks_hundreds_of_metres_a_day() {
     assert!(m >= 800, "a hare walks too little: {m} m a day, not 800 or more");
 }
 
-/// Ours graze a few tiles and seldom go anywhere else: some 100 to 400 m a day in January and 500 in June. They don't pay for the walk either (`BURN_PM`).
+/// Ours graze a few tiles and seldom go anywhere else: some 100 to 400 m a day in January and 500 in June. They don't pay for the walk either (`Body::burn_pm`).
 ///
 /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
 #[test]

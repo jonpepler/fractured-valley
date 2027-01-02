@@ -825,8 +825,8 @@ mod minds {
     }
 
     fn mind_text(sim: &Sim, b: &MindBrain, id: u32) -> String {
-        let nestling = sim.index_of(id).is_some_and(|i| { let a = &sim.animals[i]; a.species().plan == fv_wildlife::species::Plan::Bird && a.age_d(sim.tick) < fv_wildlife::brain::NESTLING_D });
-        if nestling { return "a nestling: its mind doesn't think until it fledges (brain::NESTLING_D)".into() }
+        let nestling = sim.index_of(id).is_some_and(|i| { let a = &sim.animals[i]; a.species().body.plan == fv_wildlife::species::Plan::Bird && a.age_d(sim.tick) < fv_wildlife::species::TIT.family.nest_d });
+        if nestling { return "a nestling: its mind doesn't think until it fledges (Family::nest_d)".into() }
         match b.minds.iter().find(|w| w.id == id) {
             Some(w) => {
                 // (`sim.tick` is after the step; the step's thinks are dated the tick before.)
@@ -916,7 +916,7 @@ mod minds {
         let t1 = Instant::now();
         'run: for _ in 0..ticks {
             // Chick feeds this tick: the followed animal's unweaned young whose gut grew.
-            let young: Vec<(u32, i64)> = sim.animals.iter().filter(|c| c.mother == Some(follow) && c.age_d(sim.tick) < c.species().wean_d).map(|c| (c.id, c.gut.total())).collect();
+            let young: Vec<(u32, i64)> = sim.animals.iter().filter(|c| c.mother == Some(follow) && c.age_d(sim.tick) < c.species().family.wean_d).map(|c| (c.id, c.gut.total())).collect();
             let tick0 = sim.tick;
             sim.step(&mut brain);
             let fed = young.iter().filter(|(id, g0)| sim.index_of(*id).is_some_and(|i| sim.animals[i].gut.total() > *g0 + 5)).count();

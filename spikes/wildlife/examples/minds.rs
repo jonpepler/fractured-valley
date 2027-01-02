@@ -17,7 +17,7 @@ fn main() {
         for j in 0..(per_km2 * km2).max(2) {
             k += 1;
             let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32; let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -28,7 +28,7 @@ fn main() {
         for _ in 0..DAY { s.step(&mut b); }
         if d % 15 == 0 {
             let mut line = format!("day {d:4} {:6.1}s:", t0.elapsed().as_secs_f64());
-            for sp in 0..4u8 {
+            for sp in 0..fv_wildlife::species::N as u8 {
                 let v: Vec<_> = s.animals.iter().filter(|a| a.sp == sp).collect();
                 let c = if v.is_empty() { 0 } else { v.iter().map(|a| a.condition()).sum::<i64>() / v.len() as i64 };
                 line += &format!(" {}:{} c{}", &ALL[sp as usize].name[..3], v.len(), c);

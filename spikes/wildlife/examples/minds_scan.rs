@@ -14,7 +14,7 @@
 //! `tit-feed` (a tit with nestlings foraging insects, by day; chick feeds counted).
 use fv_wildlife::body::{Food, Intent};
 use fv_draw::Figure;
-use fv_wildlife::brain::{MindBrain, NESTLING_D};
+use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::load_run;
 use fv_wildlife::sim::{Sim, EPOCH};
 use fv_wildlife::species::*;
@@ -51,7 +51,7 @@ fn scene_of(s: &Sim, i: usize) -> Option<(&'static str, Option<u32>)> {
         (HARE_I, Intent::Forage { food: Food::Tissue(0), .. }) if day => Some(("hare-graze", None)),
         (ROE_I, Intent::Forage { food: Food::Tissue(1..=3), .. }) if day && edge(s, a.x, a.y) => Some(("roe-edge", None)),
         (ROE_I, Intent::Forage { .. }) if day => Some(("roe-forage", None)),
-        (TIT_I, Intent::Forage { .. }) if day && a.mature(s.tick) && s.animals.iter().any(|c| c.mother == Some(a.id) && c.age_d(s.tick) < NESTLING_D) => Some(("tit-feed", None)),
+        (TIT_I, Intent::Forage { .. }) if day && a.mature(s.tick) && s.animals.iter().any(|c| c.mother == Some(a.id) && c.age_d(s.tick) < fv_wildlife::species::TIT.family.nest_d) => Some(("tit-feed", None)),
         _ => None,
     }
 }
@@ -66,7 +66,7 @@ fn main() {
     let mut feeds: HashMap<u32, u32> = HashMap::new();
     let mut prev_sleep: HashMap<u32, bool> = HashMap::new();
     while s.doy() < to {
-        let guts: Vec<(u32, Option<u32>, i64)> = s.animals.iter().filter(|c| c.sp == TIT_I && c.age_d(s.tick) < NESTLING_D).map(|c| (c.id, c.mother, c.gut.total())).collect();
+        let guts: Vec<(u32, Option<u32>, i64)> = s.animals.iter().filter(|c| c.sp == TIT_I && c.age_d(s.tick) < fv_wildlife::species::TIT.family.nest_d).map(|c| (c.id, c.mother, c.gut.total())).collect();
         let tick0 = s.tick;
         let from: HashMap<u32, (i32, i32, Figure)> = s.animals.iter().filter(|c| c.sp == FOX_I).map(|c| (c.id, (c.x, c.y, fv_wildlife::draw::animal_figure(&s, c)))).collect();
         s.step(&mut b);

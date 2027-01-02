@@ -8,7 +8,7 @@ fn main() {
     s.tick = EPOCH + 125 * DAY + DAY / 4;
     let (x, y) = (300 * 80, 300 * 80);
     let m = s.place(TIT_I, true, 400, x, y);
-    for k in 0..6 { let id = s.next_id; s.next_id += 1; s.animals.push(newborn(id, TIT_I, k % 2 == 0, s.tick, x, y, m, ALL[3].born_lean_mg, ALL[3].born_fat_mg)); }
+    for k in 0..6 { let id = s.next_id; s.next_id += 1; s.animals.push(newborn(id, TIT_I, k % 2 == 0, s.tick, x, y, m, ALL[3].family.born_lean_mg, ALL[3].family.born_fat_mg)); }
     s.close_books();
     let mut b = MindBrain::new(); b.adopt(&s);
     for t in 0..(2 * DAY) {

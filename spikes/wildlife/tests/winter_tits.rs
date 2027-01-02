@@ -24,7 +24,7 @@ fn january(seed: u64) -> (f64, f64, usize) {
     let days = bird_ticks as f64 / DAY as f64;
     let g = (s.diag.eaten[TIT_I as usize].iter().sum::<i64>() - eaten0) as f64 / 1000. / days;
     let hours = 24. * feeding as f64 / bird_ticks as f64;
-    let need = TIT.fmr_j_day as f64 / 17.6 / TIT.assim_plant as f64;
+    let need = TIT.body.field_j_day as f64 / 17.6 / TIT.food.keeps_plant_mean_pm as f64;
     println!("seed {seed}: {} tits, {g:.1} g dry a day against a need of {need:.1}, feeding {hours:.2} h a day", s.count(TIT_I));
     assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
     (hours, g / need, s.count(TIT_I) as usize)

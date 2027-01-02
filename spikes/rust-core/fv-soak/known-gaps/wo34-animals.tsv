@@ -1,0 +1,4 @@
+# WO34 animals' minds's known gaps (README.md here).
+# test	file	owner	waiting for
+a_day_without_a_drink_makes_anyone_thirsty	fv-body/tests/water.rs	WO34 animals' minds	filed 2026-12-24, due 2027-01-17: bodies don't lose water yet; on in one gate once an animal's mind can choose to drink
+a_fat_animal_keeps_what_it_has_eaten	../wildlife/tests/fat.rs	WO34 animals' minds	filed 2027-01-02, due 2027-01-17: fat above the most its kind holds is burnt off, which hides an appetite that stops falling too early

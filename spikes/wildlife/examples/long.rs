@@ -36,7 +36,7 @@
 //!   `measure::Areas`).
 //! - `out/cost.csv`: per checkpointed stretch, game days, wall seconds stepping, animal-ticks.
 //! - `out/life.csv`: each birth and death (not leaving), `day,id,species,age_d,cause` (cause
-//!   `born`, `hunger`, `age`, `killed`, `other`, or a hunter's name, `species::LEVERET_HUNTERS`), written at each checkpoint (a measure: a run
+//!   `born`, `hunger`, `age`, `killed`, `other`, or a hunter's name, `fv_kinds::Family::hunters`), written at each checkpoint (a measure: a run
 //!   resumed from a checkpoint repeats the rows of the stretch it steps again).
 //!
 //! Records are flushed and synced before each checkpoint. On a resume from day D everything after
@@ -108,7 +108,7 @@ fn wall_before(dir: &Path) -> f64 {
 }
 
 fn status(dir: &Path, s: &Sim, b: &MindBrain, seed: u64, size: i32, years: f64, wall: f64, run_wall: f64, done: bool) -> std::io::Result<()> {
-    let counts: Vec<String> = (0..4u8).map(|sp| format!("\"{}\": {}", ALL[sp as usize].name, s.count(sp))).collect();
+    let counts: Vec<String> = (0..fv_wildlife::species::N as u8).map(|sp| format!("\"{}\": {}", ALL[sp as usize].name, s.count(sp))).collect();
     let j = format!(
         "{{\"seed\": {seed}, \"size\": {size}, \"years\": {years}, \"day\": {}, \"tick\": {}, \"counts\": {{{}}}, \"minds\": {}, \"thinks\": {}, \"state_hash\": \"{:016x}\", \"wall_s\": {wall:.1}, \"run_wall_s\": {run_wall:.1}, \"done\": {done}}}\n",
         s.day(), s.tick, counts.join(", "), b.minds.len(), b.thinks, s.state_hash());
@@ -177,7 +177,7 @@ fn main() -> std::io::Result<()> {
         for (_, p) in checkpoints(&dir).into_iter().skip(KEEP) { let _ = fs::remove_file(p); }
         let wall = t0.elapsed().as_secs_f64();
         status(&dir, &s, &b, seed, size, years, wall, before + wall, s.day() >= goal)?;
-        let counts: Vec<String> = (0..4u8).map(|sp| format!("{} {}", &ALL[sp as usize].name, s.count(sp))).collect();
+        let counts: Vec<String> = (0..fv_wildlife::species::N as u8).map(|sp| format!("{} {}", &ALL[sp as usize].name, s.count(sp))).collect();
         eprintln!("day {:5}: {} | minds {} | {:.1}s stepping, checkpoint {} kB in {:.2}s", s.day(), counts.join(", "), b.minds.len(), step_s, bytes.len() / 1000, t.elapsed().as_secs_f64());
         // Foxes this month (a measure; the diet counters start at zero on a resume): adults and
         // young, what foxes ate by food (g dry), what they carried to young and to a vixen, the
@@ -325,7 +325,7 @@ impl Rec {
         // The day's time budget per species (animal-ticks asleep, resting, foraging, walking,
         // fleeing or chasing, alert) and the adults' summed condition (per mille) and count.
         let mut b = format!("B,{}", s.day());
-        for sp in 0..4usize {
+        for sp in 0..fv_wildlife::species::N {
             let (mut cs, mut n) = (0i64, 0u32);
             for a in s.animals.iter().filter(|a| a.sp as usize == sp && a.mature(s.tick)) { cs += a.condition() as i64; n += 1; }
             for v in self.budget[sp] { let _ = std::fmt::Write::write_fmt(&mut b, format_args!(",{v}")); }
@@ -340,7 +340,7 @@ impl Rec {
         // Animals under half condition now (young, grown), metres walked by all and searches sent by rule, that day.
         self.walk(s);
         let mut c = format!("C,{}", s.day());
-        for sp in 0..4usize {
+        for sp in 0..fv_wildlife::species::N {
             let mut thin = [0u32; 2];
             for a in s.animals.iter().filter(|a| a.sp as usize == sp && a.condition() < 500) { thin[a.mature(s.tick) as usize] += 1; }
             let _ = std::fmt::Write::write_fmt(&mut c, format_args!(",{},{},{},{}", thin[0], thin[1], self.walked[sp] / 100, ruled[sp] - self.ruled[sp]));
@@ -417,7 +417,7 @@ impl Rec {
             let Some(a) = s.animals.iter().find(|a| a.sp == sp && a.mature(s.tick)) else { continue };
             let Some(m) = b.minds.iter().find(|m| m.id == a.id).map(|m| &m.mind).filter(|m| m.cfg.new_ground.is_some()) else { continue };
             let born = m.cfg.new_ground.map_or(1, |g| g.hope).max(1);
-            writeln!(w, "H,{},{sp},{},{},{},{},{}", a.id, m.hope(s.tick) * 1000 / born, m.forage_rate * 1000 / born, a.condition(), a.gut.total() * 1000 / a.species().gut_mg, m.ground.trip.is_some() as u8)?;
+            writeln!(w, "H,{},{sp},{},{},{},{},{}", a.id, m.hope(s.tick) * 1000 / born, m.forage_rate * 1000 / born, a.condition(), a.gut.total() * 1000 / a.species().food.gut_mg, m.ground.trip.is_some() as u8)?;
         }
         Ok(())
     }

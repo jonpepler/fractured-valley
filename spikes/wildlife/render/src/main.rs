@@ -292,8 +292,8 @@ fn intent_text(sim: &Sim, i: usize) -> String {
 }
 
 fn mind_text(sim: &Sim, b: &MindBrain, id: u32) -> String {
-    let nestling = sim.index_of(id).is_some_and(|i| { let a = &sim.animals[i]; a.species().plan == fv_wildlife::species::Plan::Bird && a.age_d(sim.tick) < fv_wildlife::brain::NESTLING_D });
-    if nestling { return "a nestling: its mind doesn't think until it fledges (brain::NESTLING_D)".into() }
+    let nestling = sim.index_of(id).is_some_and(|i| { let a = &sim.animals[i]; a.species().body.plan == fv_wildlife::species::Plan::Bird && a.age_d(sim.tick) < fv_wildlife::species::TIT.family.nest_d });
+    if nestling { return "a nestling: its mind doesn't think until it fledges (Family::nest_d)".into() }
     match b.minds.iter().find(|w| w.id == id) {
         Some(w) => {
             let ago = w.mind.last_think.map(|t| sim.tick.saturating_sub(t + 1)).map(|t| match t { 0 => "this tick".to_string(), 1 => "1 tick ago".into(), t => format!("{t} ticks ago") }).unwrap_or_else(|| "never".into());

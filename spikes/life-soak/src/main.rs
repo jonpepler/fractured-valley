@@ -70,7 +70,7 @@ fn generate(seed: u64) -> Sc {
         let sp = r.range(0, 3) as u8;
         let s = &ALL[sp as usize];
         // Newborn, weaning age, just grown, old, and past the oldest age.
-        let age = r.pick(&[0, 1, 30, s.mature_d, s.mature_d + 200, s.max_age_d - 1, s.max_age_d + 1]);
+        let age = r.pick(&[0, 1, 30, s.family.mature_d, s.family.mature_d + 200, s.family.max_age_d - 1, s.family.max_age_d + 1]);
         let (x, y) = (at(r), at(r));
         Act::Place(sp, r.range(0, 1) == 0, age, x, y)
     };
@@ -93,7 +93,7 @@ fn generate(seed: u64) -> Sc {
         acts.clear();
         let (side, n) = if seed % 40 == 9 { (40, [14, 20, 16]) } else { (80, [12, 20, 18]) };
         for (sp, n) in [ROE_I, HARE_I, TIT_I].into_iter().zip(n) {
-            for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
+            for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y)) }
         }
         acts.push(Act::Step(16 * DAY));
         // Every third crowd: a valley with no wood and hardly any scrub, where
@@ -108,7 +108,7 @@ fn generate(seed: u64) -> Sc {
     if seed % 20 == 19 {
         acts.clear();
         for (sp, n) in [(0u8, 2), (1, 10), (2, 2), (3, 4)] {
-            for k in 0..n { let (x, y) = (at(&mut r), at(&mut r)); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
+            for k in 0..n { let (x, y) = (at(&mut r), at(&mut r)); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y)) }
         }
         for d in [35, 35, 34] { acts.push(Act::Step(d * DAY)); acts.push(Act::Reload); acts.push(Act::Kill(r.range(0, 60) as u16, 2)) }
         acts.push(Act::Step(DAY));
@@ -122,7 +122,7 @@ fn generate(seed: u64) -> Sc {
         acts.clear();
         acts.push(Act::Step(r.range(355, 368) as u32 * DAY));
         for (sp, n) in [(FOX_I, 2), (ROE_I, 12), (HARE_I, 14), (TIT_I, 12)] {
-            for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
+            for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y)) }
         }
         for _ in 0..4 { acts.push(Act::Step(4 * DAY + r.range(0, DAY as u64) as u32)); acts.push(Act::Reload) }
         acts.push(Act::Step(DAY));
@@ -205,7 +205,7 @@ impl Sleep {
             eprintln!("day {day}, ticks {} to {}: {}", self.day_start - start, s.tick - start, each.join("; "));
         }
         self.day_start = s.tick;
-        self.adults = s.animals.iter().filter(|a| a.age_d(s.tick) >= a.species().mature_d).map(|a| (a.id, (a.sp, false))).collect();
+        self.adults = s.animals.iter().filter(|a| a.age_d(s.tick) >= a.species().family.mature_d).map(|a| (a.id, (a.sp, false))).collect();
         if day <= SLEEP_SKIP_DAYS { return }
         for (sp, (n, never)) in by.iter().enumerate() {
             if *n >= SLEEP_GROUP && never * 10 > *n { self.found.entry(sp).or_insert_with(|| {
@@ -372,7 +372,7 @@ mod tests {
     use super::*;
     fn world() -> (Sim, MindBrain) {
         let (mut s, mut b) = (Sim::new(3, 20, 20), MindBrain::new());
-        for sp in 0..4 { let id = s.place(sp, true, ALL[sp as usize].mature_d + 50, 5_000, 5_000); b.born(&s, id); }
+        for sp in 0..fv_wildlife::species::N as u8 { let id = s.place(sp, true, ALL[sp as usize].family.mature_d + 50, 5_000, 5_000); b.born(&s, id); }
         for _ in 0..50 { s.step(&mut b) }
         assert_eq!(check(&s, &b), None);
         (s, b)
@@ -396,7 +396,7 @@ mod tests {
     fn the_sleep_check_can_fail() {
         let days = |n: usize, awake: usize, day: u32| {
             let mut s = Sim::new(3, 20, 20);
-            for k in 0..n { s.place(HARE_I, k % 2 == 0, ALL[HARE_I as usize].mature_d + 50, 5_000, 5_000); }
+            for k in 0..n { s.place(HARE_I, k % 2 == 0, ALL[HARE_I as usize].family.mature_d + 50, 5_000, 5_000); }
             let mut sl = Sleep::default();
             let start = s.tick;
             for d in 0..=day {

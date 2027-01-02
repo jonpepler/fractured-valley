@@ -1,0 +1,8 @@
+[package]
+name = "fv-kinds"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "One sheet for each animal: what it is, eats, fears and looks like, as whole numbers with their sources. No dependencies"
+
+[dependencies]

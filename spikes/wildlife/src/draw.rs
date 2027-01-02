@@ -2,7 +2,7 @@
 //! everything here copies out of the sim and nothing flows back.
 //!
 //! Each animal becomes one [`fv_draw::Figure`]. Roe, hare and fox come posed: their joints are
-//! fv-draw's gaits on each species' measured body ([`BUILD`], `standin::pose_built`), so they
+//! fv-draw's gaits on each species' measured body ([`build`], `standin::pose_built`), so they
 //! stand at their real heights; give the renderer their limb thickness with [`radii`]. A caller
 //! that moves a figure or changes its phase between ticks poses it again with [`joints`]. The
 //! great tit comes without joints: the renderer poses it from where it stands, which way it
@@ -17,7 +17,9 @@
 use crate::body::{Animal, Food, Intent};
 use crate::coat::coat;
 use crate::sim::{Sim, EPOCH};
-use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
+use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I};
+#[cfg(test)]
+use crate::species::TIT_I;
 use crate::units::*;
 use crate::world::{degree_days, Carcass, Valley, CARCASS_ADD};
 use fv_draw::standin::{pose_built, Ground, QuadBuild};
@@ -33,68 +35,39 @@ pub const BIRD_FLY_CM: i32 = 3_000;
 /// so it holds a steady height from tick to tick: great tits fly low between bushes and trees.
 pub const FLY_CM: std::ops::RangeInclusive<u32> = 150..=600;
 
-/// Adult nose-to-rump length (cm), the figure's `size`: the lengths the [`BUILD`]s were measured
-/// for (roe 1.15 m, hare 0.58 m, fox 0.68 m, its 0.4 m brush not counted), great tit 0.14 m beak
-/// to tail [U].
-pub const LENGTH_CM: [f32; 4] = [115.0, 58.0, 68.0, 14.0];
 
-/// Each four-legged species' measured body (world cells, 10 cm), for `fv_draw::standin::pose_built`,
-/// for an adult of [`LENGTH_CM`]; `None` for the great tit (fv-draw's bird is posed as it is).
-/// Typical adults, copied from WO30's figure lab (`spikes/rust-core/fv-figure-lab/src/species.rs`,
-/// `kind`), whose sources are in the store's `research/figure-looks-2026-12-22/proportions.md`:
-/// - Roe: 69–70 cm at the withers (the spine's joint 5.55 cells plus the back's radius), the
-///   croup a little higher (74), chest 29 deep, trunk 65, neck 25, head 20, thin cannons, the
-///   tail all but hidden.
-/// - Hare: 26 cm at the shoulder standing, 32 at the hip, long hind legs and feet (15 cm); at rest
-///   it sits on its haunches (fv-draw's crouch, from its long ears in [`shape`]), shoulder ~20,
-///   rump ~24, head ~30.
-/// - Fox: 37 cm at the shoulder, chest 18 (with fur), trunk 43, slim legs ~half the shoulder
-///   height below the chest, head 16.5, brush 40.
-pub const BUILD: [Option<QuadBuild>; 4] = [
-    Some(QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 }),
-    Some(QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 }),
-    Some(QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 }),
-    None,
-];
-
-/// Four-legged bone radii (cells, each bone's (top, bottom), in `fv_draw::Plan::Quadruped`'s bone
-/// order): body (hips→mid, mid→shoulders), neck (base, upper), head→snout, tail (root, tip), fore
-/// leg (upper, lower, cannon) twice, hind leg (thigh, shank, cannon) twice.
-fn quad_radii(body: [(f32, f32); 2], neck: [(f32, f32); 2], head: (f32, f32), tail: [(f32, f32); 2], fore: [(f32, f32); 3], hind: [(f32, f32); 3]) -> Vec<(f32, f32)> {
-    let mut v = vec![body[0], body[1], neck[0], neck[1], head, tail[0], tail[1]];
-    for _ in 0..2 { v.extend(fore) }
-    for _ in 0..2 { v.extend(hind) }
-    v
+/// Its measured body (world cells, 10 cm) for `fv_draw::standin::pose_built` (`fv_kinds::Skeleton`); `None` for a bird (fv-draw's is posed as it is).
+pub fn build(sp: u8) -> Option<QuadBuild> {
+    let (b, c) = (ALL.get(sp as usize)?.look.skeleton?, |mm: i32| mm as f32 / 100.0);
+    Some(QuadBuild {
+        shoulder_z: c(b.shoulder), hip_z: c(b.hip), half: c(b.half), fore: b.fore.map(c), hind: b.hind.map(c), top_drop: c(b.top_drop), top_side: c(b.top_side),
+        neck: c(b.neck), neck_fwd: c(b.neck_fwd_pc), neck_up: c(b.neck_up_pc), head: c(b.head), tail: c(b.tail), lie_z: c(b.lying),
+    })
 }
+/// An adult's length in cells, the figure's `size` (`fv_kinds::Look::length_mm`).
+pub fn adult_size(sp: u8) -> f32 { ALL[sp as usize].look.length_mm as f32 / 100.0 }
 
-/// The limb and body thickness (cells) for a figure of species `sp` posed with [`BUILD`] at
-/// growth `k` (1 = adult, see [`growth`]), for the renderer's `set_figure_radii` under the
-/// figure's id; `None` (the great tit): fv-draw's shares. From the same figure-lab values and
-/// sources as [`BUILD`].
+
+/// The limb and body thickness (cells) for a figure of species `sp` posed with [`build`] at growth `k` (1 = adult, see [`growth`]), for the
+/// renderer's `set_figure_radii` under the figure's id: each bone's (top, bottom), in `fv_draw::Plan::Quadruped`'s bone order. `None` for a
+/// bird: fv-draw's shares.
 pub fn radii(sp: u8, k: f32) -> Option<Vec<(f32, f32)>> {
-    let r = match sp {
-        ROE_I => quad_radii([(1.2, 1.4), (1.4, 1.35)], [(0.75, 0.45), (0.42, 0.48)], (0.5, 0.26), [(0.18, 0.12), (0.12, 0.08)],
-            [(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)], [(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]),
-        HARE_I => quad_radii([(0.78, 0.72), (0.72, 0.62)], [(0.48, 0.38), (0.36, 0.4)], (0.4, 0.24), [(0.32, 0.32), (0.32, 0.26)],
-            [(0.17, 0.12), (0.1, 0.08), (0.08, 0.07)], [(0.4, 0.2), (0.16, 0.1), (0.1, 0.08)]),
-        FOX_I => quad_radii([(0.8, 0.9), (0.9, 0.88)], [(0.55, 0.38), (0.36, 0.42)], (0.42, 0.16), [(0.38, 0.56), (0.56, 0.26)],
-            [(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)], [(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]),
-        _ => return None,
-    };
-    Some(r.into_iter().map(|(a, b)| (a * k, b * k)).collect())
+    let b = ALL.get(sp as usize)?.look.skeleton?;
+    let bones = b.body_r.into_iter().chain(b.neck_r).chain([b.head_r]).chain(b.tail_r).chain(b.fore_r).chain(b.fore_r).chain(b.hind_r).chain(b.hind_r);
+    Some(bones.map(|(a, b)| (a as f32 / 100.0 * k, b as f32 / 100.0 * k)).collect())
 }
 
 /// How grown a figure of species `sp` is: its `size` over an adult's (1 = adult; a young animal or
-/// a part-eaten carcass is smaller), the share every length of its [`BUILD`] is scaled by.
+/// a part-eaten carcass is smaller), the share every length of its [`build`] is scaled by.
 pub fn growth(sp: u8, f: &Figure) -> f32 {
-    (f.size / (LENGTH_CM[sp as usize] / CELL_CM)).clamp(0.05, 1.5)
+    (f.size / adult_size(sp)).clamp(0.05, 1.5)
 }
 
 /// A figure's joints as species `sp`: fv-draw's pose for its hint and phase on the species'
-/// measured body ([`BUILD`], scaled by [`growth`]), at its `at` and facing, feet on `ground(x, y)`
+/// measured body ([`build`], scaled by [`growth`]), at its `at` and facing, feet on `ground(x, y)`
 /// (cells). Empty for a species with no build (the renderer poses it itself).
 pub fn joints(sp: u8, f: &Figure, ground: Ground) -> Vec<[f32; 3]> {
-    let Some(b) = BUILD.get(sp as usize).copied().flatten() else { return Vec::new() };
+    let Some(b) = build(sp) else { return Vec::new() };
     if f.plan != fv_draw::Plan::Quadruped { return Vec::new() }
     let heading = if f.facing == [0.0, 0.0] { 0.0 } else { f.facing[1].atan2(f.facing[0]) };
     pose_built(f.plan, f.at, heading, f.size, f.hint, f.phase as f32 / 256.0, &f.shape, &b.scaled(growth(sp, f)), ground)
@@ -120,25 +93,13 @@ pub fn at_cells(v: &Valley, x: i32, y: i32) -> [f32; 3] {
     [x as f32 / CELL_CM, y as f32 / CELL_CM, ground_cm(v, x as f32, y as f32) / CELL_CM]
 }
 
-/// What the measured [`BUILD`] leaves to fv-draw, as shares of its usual body of the plan (100):
-/// ears (0.08 of the length usual), antlers (100 span 0.2 of it), the tail's curl and bush, and
-/// the hare's crouch (fv-draw sits a long-eared, plain-tailed body on its haunches at rest). Leg,
-/// neck and tail lengths are the build's, so `legs` and `neck` stay 100 for the four-legged
-/// (`legs` no longer stretches a built body). As WO30's figure lab draws them (see [`BUILD`]):
-/// - Roe: ears ~13 cm → 160; the tail all but hidden → 8.
-/// - Hare: ears ~10 cm from the notch → 230 (it sits at rest); the scut 7–11 cm → 50; a short
-///   neck when sitting → 70.
-/// - Fox: pointed ears ~9 cm → 190; the brush ~0.4 m, bushy → 190.
-/// - Great tit (no build): short legs, no neck to speak of, a round body, tail ~6 cm of 14 cm.
-/// Girth is 100: the renderer takes body thickness from [`radii`].
+/// What the measured body ([`build`]) leaves to fv-draw, as shares of its usual body of the plan (100): `fv_kinds::Look::shape`, without a
+/// buck's antlers ([`roe_antlers`]: 100 span 0.2 of the length). Ears: 0.08 of the length is usual; a long-eared, plain-tailed body sits on its
+/// haunches at rest. Leg, neck and tail lengths are the build's, so `legs` and `neck` stay 100 for the four-legged. Thickness is [`radii`]'s.
 pub fn shape(sp: u8) -> Shape {
-    match sp {
-        ROE_I => Shape { legs: 100, neck: 100, tail: 8, ears: 160, antlers: 0, girth: 100, bushy_tail: false },
-        HARE_I => Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 100, bushy_tail: false },
-        FOX_I => Shape { legs: 100, neck: 100, tail: 190, ears: 190, antlers: 0, girth: 100, bushy_tail: true },
-        TIT_I => Shape { legs: 80, neck: 60, tail: 100, ears: 0, antlers: 0, girth: 115, bushy_tail: false },
-        _ => Shape::default(),
-    }
+    let Some(k) = ALL.get(sp as usize) else { return Shape::default() };
+    let s = k.look.shape;
+    Shape { legs: s.legs, neck: s.neck, tail: s.tail, ears: s.ears, antlers: 0, girth: s.girth, bushy_tail: s.bushy_tail }
 }
 
 /// A roe buck's antler spread (0 = none) on a day of the year (0 = 1 January). Roe cast in
@@ -162,15 +123,15 @@ pub fn roe_antlers(doy: u32, age_d: u32) -> u8 {
 }
 
 fn plan(sp: u8) -> fv_draw::Plan {
-    match ALL[sp as usize].plan { Plan::Quadruped => fv_draw::Plan::Quadruped, Plan::Bird => fv_draw::Plan::Bird }
+    match ALL[sp as usize].body.plan { Plan::Quadruped => fv_draw::Plan::Quadruped, Plan::Bird => fv_draw::Plan::Bird }
 }
 
 /// Body length in cells, scaled for a juvenile by the cube root of its lean share (length goes
 /// as mass^⅓), never below a newborn's.
 fn size_cells(sp: u8, lean: i64) -> f32 {
     let s = &ALL[sp as usize];
-    let share = (lean.max(s.born_lean_mg) as f32 / s.lean_mg as f32).min(1.0);
-    LENGTH_CM[sp as usize] / CELL_CM * share.cbrt()
+    let share = (lean.max(s.family.born_lean_mg) as f32 / s.body.lean_mg as f32).min(1.0);
+    adult_size(sp) * share.cbrt()
 }
 
 /// Which way the animal looks: toward where it is going, away from what it flees, at what it
@@ -200,7 +161,7 @@ fn rest_facing(a: &Animal) -> [f32; 2] {
 /// What the body is doing, as a drawing hint. Birds: flying above [`BIRD_FLY_CM`] a tick (or
 /// fleeing or chasing), hopping when they move slower on the ground.
 pub fn hint(a: &Animal) -> Hint {
-    let bird = a.species().plan == Plan::Bird;
+    let bird = a.species().body.plan == Plan::Bird;
     if bird && a.moved > BIRD_FLY_CM { return Hint::Fly; }
     match a.intent {
         Intent::Sleep => Hint::Sleep,
@@ -292,7 +253,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
     let (doy, age_d) = (c.died.saturating_sub(EPOCH) / DAY % YEAR_D, c.died.saturating_sub(c.born) / DAY);
     let (colours, marks) = coat(sp, doy, age_d, c.animal);
     let mut shape = shape(sp);
-    if sp == ROE_I && !c.female && age_d >= ALL[ROE_I as usize].mature_d { shape.antlers = roe_antlers(doy, age_d); }
+    if sp == ROE_I && !c.female && age_d >= ALL[ROE_I as usize].family.mature_d { shape.antlers = roe_antlers(doy, age_d); }
     let mut f = Figure {
         id: CARCASS_ID | c.id as u64,
         plan: plan(sp),
@@ -375,7 +336,7 @@ mod tests {
         let f = figures(&s);
         assert_eq!(f.len(), 3);
         let leveret = &f[0];
-        assert!(leveret.size < LENGTH_CM[1] as f32 / CELL_CM * 0.5, "a 10-day leveret is small: {}", leveret.size);
+        assert!(leveret.size < adult_size(HARE_I) * 0.5, "a 10-day leveret is small: {}", leveret.size);
         let roe = &f[2];
         assert!(roe.dead > 0 && roe.id & CARCASS_ID != 0);
         assert!((roe.size - 11.5).abs() < 0.5, "{}", roe.size);
@@ -511,7 +472,7 @@ mod tests {
         let f = animal_figure(&s, &s.animals[s.index_of(kid).unwrap()]);
         let k = growth(ROE_I, &f);
         assert!(k < 0.8, "{k}");
-        let adult = BUILD[ROE_I as usize].unwrap();
+        let adult = build(ROE_I).unwrap();
         let mut a = f.clone();
         a.hint = Hint::Stand;
         let j = joints(ROE_I, &a, &ground_cells(&s.valley));
@@ -608,10 +569,7 @@ pub fn mousers(sim: &Sim) -> Vec<(u32, i64)> {
         .map(|a| (a.id, sim.diag.voles_now.iter().filter(|v| v.0 == a.id).map(|v| v.1).sum())).collect()
 }
 
-/// How long (s, on the screen) an animal takes to lie down, and to get up, by species; and how long
-/// a fox turns on the spot before it drops. [U] all of these: by eye. Only a roe going down on its
-/// knees first is sourced; its rising hindquarters first is as cattle do [U].
-const SETTLE_S: [(f32, f32); 4] = [(1.5, 1.1), (0.5, 0.4), (0.5, 0.4), (0.0, 0.0)];
+/// How long (s, on the screen) a fox turns on the spot before it drops [U].
 const CIRCLE_S: f32 = 1.4;
 
 /// An animal of species `sp` that lies down or gets up between two ticks, for a view: `prev` and
@@ -624,7 +582,8 @@ const CIRCLE_S: f32 = 1.4;
 pub fn settling(sp: u8, prev: &Figure, next: &Figure, shown_s: f32, t: f32) -> Option<Figure> {
     let lies = |f: &Figure| matches!(f.hint, Hint::Rest | Hint::Sleep);
     if lies(prev) == lies(next) || prev.dead > 0 || next.dead > 0 { return None }
-    let (down, up) = *SETTLE_S.get(sp as usize)?;
+    let (down, up) = ALL.get(sp as usize)?.look.lie_down_ms;
+    let (down, up) = (down as f32 / 1000.0, up as f32 / 1000.0);
     let going_down = lies(next);
     let circle = if going_down && sp == FOX_I { CIRCLE_S } else { 0.0 };
     let whole = circle + if going_down { down } else { up };
@@ -676,7 +635,7 @@ mod settling_tests {
     use super::*;
 
     fn at(sp: u8, x: f32, hint: Hint) -> Figure {
-        Figure { id: 5, plan: fv_draw::Plan::Quadruped, at: [x, 3.0, 5.0], hint, size: LENGTH_CM[sp as usize] / CELL_CM, shape: shape(sp), facing: [1.0, 0.0], ..Figure::default() }
+        Figure { id: 5, plan: fv_draw::Plan::Quadruped, at: [x, 3.0, 5.0], hint, size: adult_size(sp), shape: shape(sp), facing: [1.0, 0.0], ..Figure::default() }
     }
 
     #[test]

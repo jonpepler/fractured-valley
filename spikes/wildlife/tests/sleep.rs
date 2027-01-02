@@ -81,7 +81,7 @@ fn starving(trial: Option<&str>) {
     let mut b = MindBrain::new();
     if let Some(n) = trial { b = b.trial(n); }
     b.adopt(&s);
-    let lean = s.animals[0].species().lean_mg * 78 / 100;
+    let lean = s.animals[0].species().body.lean_mg * 78 / 100;
     let (mut slept, mut starving, mut ticks): (BTreeMap<u32, u32>, u64, u64) = Default::default();
     let mut most = 0;
     for t in 0..6 * DAY {
@@ -114,7 +114,7 @@ fn all_sleep_in(seed: u64, size: i32, who: &[(u8, u32)], change: impl Fn(&mut Si
             k += 1;
             let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
             let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();

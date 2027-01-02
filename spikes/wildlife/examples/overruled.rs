@@ -6,7 +6,7 @@ fn main() {
     let (days, start) = (a[2].parse::<u32>().unwrap(), s.day());
     while s.day() < start + days { s.step(&mut b); }
     println!("day {start} to {}", s.day());
-    for sp in 0..4 { for young in 0..2 {
+    for sp in 0..fv_wildlife::species::N { for young in 0..2 {
         let o = &b.overruled[sp][young];
         // (Out of the ticks its mind chose anything but sleep.)
         let awake: u64 = o.chose.iter().sum::<u64>() - o.chose[1];

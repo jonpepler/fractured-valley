@@ -321,6 +321,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-gpu",
+ "fv-kinds",
  "fv-plants",
  "fv-render",
  "fv-rot",
@@ -383,6 +384,10 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]
+
+[[package]]
+name = "fv-kinds"
+version = "0.0.0"
 
 [[package]]
 name = "fv-lives"
@@ -532,6 +537,7 @@ name = "fv-wildlife"
 version = "0.0.0"
 dependencies = [
  "fv-draw",
+ "fv-kinds",
  "fv-mind-lab",
  "fv-rot-rates",
 ]

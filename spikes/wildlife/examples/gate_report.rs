@@ -1,5 +1,5 @@
 //! The population gates from long runs' records (`examples/long.rs` writes them): per seed and
-//! across seeds, with the literature targets (`measure::GATES`, design note §6) beside each value.
+//! across seeds, with the literature targets (`fv_kinds::Marks`, design note §6) beside each value.
 //!
 //! ```bash
 //! cargo run --release --example gate_report -- runs/s1 runs/s2 ... [--closed runs/c1 ...] [--burn-in 5] [--out DIR]
@@ -15,7 +15,7 @@
 //!   `measure::MIN_FIXES`), adults only in the gate (tit in ha).
 //! - Statistics after `--burn-in` years: `measure::Recorder::report` and `measure::SeedSweep`.
 //! - Extinction (lead's ruling, 24 Dec 2026): none of a species for more than a year on end. Every shorter spell
-//!   without one is listed: the valley refills only by the modelled inflow over its border (`sim::EDGE`).
+//!   without one is listed: the valley refills only by the modelled inflow over its border (`fv_kinds::Edge`).
 //! - What foxes ate, by calendar year (`E` rows), against the food gate of the same day: `fox_food`.
 //! - Roe have no births in the first year (they are placed in January, and conceive in summer): an artefact of
 //!   founding, named in the report. The second year must show births. Explosion: a census density above three
@@ -171,7 +171,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
                     let v: Vec<u64> = it.map(|x| x.parse().unwrap_or(0)).collect();
                     if v.len() < 1 + 32 { continue; }
                     let e = budget.entry(v[0] as u32 / YEAR_D).or_insert([[0u64; 8]; 4]);
-                    for sp in 0..4 { for k in 0..8 { e[sp][k] += v[1 + sp * 8 + k]; } }
+                    for sp in 0..fv_wildlife::species::N { for k in 0..8 { e[sp][k] += v[1 + sp * 8 + k]; } }
                 }
                 _ => {}
             }
@@ -209,7 +209,7 @@ impl Run {
             }
             if let (Some(a), Some(b)) = (first, next) {
                 let d = |k: usize| b.stats[k] - a.stats[k];
-                for sp in 0..4 {
+                for sp in 0..fv_wildlife::species::N {
                     yr.births[sp] = d(sp);
                     for c in 0..4 { yr.deaths[sp][c] = d(4 + sp * 4 + c); }
                     yr.arrived[sp] = d(20 + sp); yr.left[sp] = d(24 + sp);
@@ -243,9 +243,9 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
     let _ = writeln!(md, "| Species | Year | Census adults | Density /km² habitat (gate) | Mean daily count | HR kernel 95 % median (IQR) (gate) | HR MCP 95 % median (IQR) | n HR | Births | Deaths hunger/age/killed | Arrived / left |");
     let _ = writeln!(md, "|---|---|---|---|---|---|---|---|---|---|---|");
     let mut jspecies = vec![];
-    for sp in 0..4u8 {
+    for sp in 0..fv_wildlife::species::N as u8 {
         let k = sp as usize;
-        let g = &GATES[k];
+        let g = gate(k as u8);
         let (per, scale, unit) = if sp == TIT_I { (0.5, CM2_PER_HA / CM2_PER_KM2, "ha") } else { (1.0, 1.0, "km²") };
         let hab = run.areas.habitat_km2[k].max(1e-12);
         let mut jy = vec![];
@@ -276,7 +276,7 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
             ALL[k].name, g.density.0, g.density.1, g.home_range.0, g.home_range.1, gone.iter().map(|s| format!("[{}, {}]", s.0, s.1)).collect::<Vec<_>>().join(", "), jf(Some(max_dens)), last.map_or("null".into(), |v| v.to_string()), jy.join(", ")));
     }
     let _ = writeln!(md, "\n| Species | Extinct (none for over a year) | Spells with none (from day, days) | Explosion (census density > 3× gate top) | Max census density | Last day's count |\n|---|---|---|---|---|---|");
-    for sp in 0..4usize {
+    for sp in 0..fv_wildlife::species::N {
         let census: Vec<f64> = years.iter().filter_map(|y| y.census.map(|c| c[sp] as f64)).collect();
         let last = run.days.last().map(|r| r.c[sp][0] + r.c[sp][1]);
         let gone = absences(&run.days, sp);
@@ -285,9 +285,9 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
         let _ = writeln!(md, "| {} | {} | {} | {} | {} | {} |", ALL[sp].name,
             if gone.iter().any(|s| s.1 > YEAR_D) { "**yes**" } else { "no" },
             if gone.is_empty() { "–".into() } else { gone.iter().map(|s| format!("{}, {}", s.0, s.1)).collect::<Vec<_>>().join("; ") },
-            if mx.is_finite() && mx > 3.0 * GATES[sp].density.1 { "**yes**" } else { "no" }, f(Some(mx).filter(|v| v.is_finite())), last.map_or("–".into(), |v| v.to_string()));
+            if mx.is_finite() && mx > 3.0 * gate(sp as u8).density.1 { "**yes**" } else { "no" }, f(Some(mx).filter(|v| v.is_finite())), last.map_or("–".into(), |v| v.to_string()));
     }
-    let _ = writeln!(md, "\nA valley that has lost a species refills only by the modelled inflow over its border (`sim::EDGE`: about 2.3 young foxes a year, September to February, two males to a female).");
+    let _ = writeln!(md, "\nA valley that has lost a species refills only by the modelled inflow over its border (`fv_kinds::Edge`: about 2.3 young foxes a year, September to February, two males to a female).");
     if let Some(y1) = years.first() { let _ = writeln!(md, "Roe births in year 1: {} (none are expected: the founders are placed in January and conceive in summer). Year 2: {}.", y1.births[0], years.get(1).map_or("–".into(), |y| y.births[0].to_string())); }
     if !run.fox_ate.is_empty() {
         let _ = writeln!(md, "\n| Foxes' food | kg dry | Voles % | Rabbits % | Hares % | Fruit % | Worms % | Roe % | Rodents + rabbits (gate: 60 % or more) | Commonest (gate: rabbits and hares, or small rodents) | Gate |\n|---|---|---|---|---|---|---|---|---|---|---|");
@@ -299,7 +299,7 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
         }
     }
     // What two gates compare, shown another way too (never gated).
-    let _ = writeln!(md, "\nShown beside the gates, not gated: great tits' pairs per km² of wood and scrub as the census counts them (300 days old and more in early March), as all alive that day, and as grown on 30 April, when last year's young are; their home range from April to June alone, the season of the gate's breeding territory ({}–{} ha); and foxes' weight against their prey's at each census ({:.4}–{:.4}).\n", GATES[TIT_I as usize].home_range.0, GATES[TIT_I as usize].home_range.1, FOX_PREY_RATIO / 3., FOX_PREY_RATIO * 3.);
+    let _ = writeln!(md, "\nShown beside the gates, not gated: great tits' pairs per km² of wood and scrub as the census counts them (300 days old and more in early March), as all alive that day, and as grown on 30 April, when last year's young are; their home range from April to June alone, the season of the gate's breeding territory ({}–{} ha); and foxes' weight against their prey's at each census ({:.4}–{:.4}).\n", gate(TIT_I).home_range.0, gate(TIT_I).home_range.1, FOX_PREY_RATIO / 3., FOX_PREY_RATIO * 3.);
     let _ = writeln!(md, "| Year | Tit pairs /km², census | all alive that day | grown on 30 April | Tit range, April to June, ha | n | Foxes, kg | Prey, kg | Foxes / prey |\n|---|---|---|---|---|---|---|---|---|");
     for yr in &years {
         let row = |doy: u32| run.days.iter().find(|r| r.day == yr.year * YEAR_D + doy);
@@ -316,7 +316,7 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
     if !run.budget.is_empty() {
         let _ = writeln!(md, "\n| Species | Year | Asleep % | Resting % | Foraging % | Walking % | Fleeing or chasing % | Alert % | Mean adult condition ‰ |\n|---|---|---|---|---|---|---|---|---|");
         for (y, b) in &run.budget {
-            for sp in 0..4 {
+            for sp in 0..fv_wildlife::species::N {
                 let t: u64 = b[sp][..6].iter().sum();
                 if t == 0 { continue; }
                 let pc = |k: usize| format!("{:.1}", b[sp][k] as f64 * 100.0 / t as f64);
@@ -377,8 +377,8 @@ fn group(title: &str, dirs: &[PathBuf], burn_in: usize) -> (String, String) {
         }
     }
     let _ = writeln!(md, "Gates (design note §6): density per km² of suitable habitat (tit: pairs) roe {}–{}, hare {}–{}, fox {}–{}, tit {}–{}; 95 % kernel home range roe {}–{} km², hare {}–{} km², fox {}–{} km², tit {}–{} ha.\n",
-        GATES[0].density.0, GATES[0].density.1, GATES[1].density.0, GATES[1].density.1, GATES[2].density.0, GATES[2].density.1, GATES[3].density.0, GATES[3].density.1,
-        GATES[0].home_range.0, GATES[0].home_range.1, GATES[1].home_range.0, GATES[1].home_range.1, GATES[2].home_range.0, GATES[2].home_range.1, GATES[3].home_range.0, GATES[3].home_range.1);
+        gate(0).density.0, gate(0).density.1, gate(1).density.0, gate(1).density.1, gate(2).density.0, gate(2).density.1, gate(3).density.0, gate(3).density.1,
+        gate(0).home_range.0, gate(0).home_range.1, gate(1).home_range.0, gate(1).home_range.1, gate(2).home_range.0, gate(2).home_range.1, gate(3).home_range.0, gate(3).home_range.1);
     let sweep = SeedSweep::new(reports);
     let _ = writeln!(md, "{}\n{}", sweep.markdown(), details);
     let js = format!("{{\"title\": \"{title}\", \"burn_in_years\": {burn_in}, \"sweep\": {}, \"gates\": [{}], \"runs\": [{}]}}", sweep_json(&sweep), jgates.join(", "), jruns.join(", "));

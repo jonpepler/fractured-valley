@@ -1,7 +1,7 @@
 //! Population gates that two valleys to March 1964 failed. Each runs the gate valley to its second late winter, about 40 minutes, so they are ignored:
 //! `cargo test --release --test population_gates -- --ignored --nocapture`.
 
-use fv_wildlife::{brain::MindBrain, climate::Winter, drivers::gate_valley, measure::{biomass, biomass_before, Areas, CENSUS_DOY, FOX_PREY_RATIO, GATES}, sim::Sim, species::*, units::*};
+use fv_wildlife::{brain::MindBrain, climate::Winter, drivers::gate_valley, measure::{biomass, biomass_before, Areas, CENSUS_DOY, FOX_PREY_RATIO, gate}, sim::Sim, species::*, units::*};
 use std::sync::OnceLock;
 
 /// Seed 5 on the census day of 1963, after the great winter.
@@ -44,5 +44,5 @@ fn great_tits_are_as_many_as_in_real_woods() {
     let v = valley();
     println!("great tits: {:.0} pairs a km2 of wood at the start, {:.0} in their second late winter", v.founders, v.pairs);
     assert!(v.pairs > 0., "the great tits died out");
-    assert!(v.pairs >= GATES[TIT_I as usize].density.0, "too few great tits: {:.0} pairs a km2", v.pairs);
+    assert!(v.pairs >= gate(TIT_I).density.0, "too few great tits: {:.0} pairs a km2", v.pairs);
 }

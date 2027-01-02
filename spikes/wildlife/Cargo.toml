@@ -11,6 +11,8 @@ fv-mind-lab = { path = "../mind-lab" }
 fv-draw = { path = "../rust-core/fv-draw" }
 # How fast dead bodies rot: `fv-rot`'s own paces, without the engine it rots cells of.
 fv-rot-rates = { path = "../rust-core/fv-rot-rates" }
+# One sheet for each animal: its numbers, with their sources.
+fv-kinds = { path = "../rust-core/fv-kinds" }
 
 [dev-dependencies]
 # The game's weather, whose snow the animals can be given (`tests/given_snow.rs`).

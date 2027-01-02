@@ -142,7 +142,7 @@ pub const RABBIT_K_OPEN: i64 = 4_480;
 pub const RABBIT_K_WOOD: i64 = 2_240;
 pub const RABBIT_EDGE_TILES: i32 = 4;
 /// **What a valley opens with** (early January), in per mille of those ceilings: near cover, open grass, wood; and what ground no death has touched
-/// lately holds. Measured on this field with nothing hunting it, the second to sixth January of four valleys (`examples/diag_settle.rs`): 260, 310,
+/// lately holds. Measured on this field with nothing hunting it, the second to sixth January of four valleys (`examples/diag_settle.rs`, at commit 703d7cae): 260, 310,
 /// 334, the fullest twentieth of tiles from 674 to 688. (Until December 2026 it opened at 500 everywhere and took two years to come down.)
 pub const RABBIT_START_PM: ([i64; 3], i64) = ([260, 310, 334], 680);
 /// Rounds of deaths and refilling it is laid out by [U, a round figure: with none the patches lay too bare, and the first year fell 10 to 20 % short].
@@ -200,7 +200,7 @@ pub const RABBIT_BODY: u8 = 4;
 pub const RABBIT_UPKEEP_PM: i64 = 200;
 
 /// **What a valley opens with.** Every valley opens on 1 January (`sim::EPOCH`), so these are that day's; to open on another day needs that day's
-/// own. Measured on this field with no animals in it, the second to sixth January of four valleys (`examples/diag_plants.rs`); one that is grazed
+/// own. Measured on this field with no animals in it, the second to sixth January of four valleys (`examples/diag_plants.rs`, at commit 703d7cae); one that is grazed
 /// and hunted sits a bit lower. (Until December 2026 it opened by guess: nearly twice the grass, no shoots, an eighth of the insects.)
 /// By habitat: grass, browse, shoots and bark in per mille of their peak. The reserve opens full, as it settles.
 pub const START_PM: [[i64; 4]; 5] = [[0; 4], [195, 299, 568, 1000], [181, 341, 596, 1000], [170, 232, 433, 1000], [191, 234, 438, 1000]];
@@ -391,7 +391,7 @@ pub struct Valley {
 /// the easy items go first (the best bites of a sward or bush, the exposed seeds and caterpillars),
 /// and prey that has been hunted hides (voles stay in their runs and burrows after a fox has
 /// pounced). Per tile and patch food (GRASS, BROWSE, SEED, VOLES, INSECTS): the share searched out
-/// (per mille), raised by every tick of foraging there (`species::SEARCH_TICKS`) and recovering by
+/// (per mille), raised by every tick of foraging there (`fv_kinds::Food::search_ticks`) and recovering by
 /// half every `SEARCH_HALF_TICKS` (the easy items renewed: regrowth of a bitten sward, seeds and
 /// insects shifted or moved in, voles out of hiding). A bite finds `D × (1 − searched)`
 /// (`Sim::eat`). Stored lazily: the shares as of tick `at`, decayed when read.

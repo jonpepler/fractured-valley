@@ -336,7 +336,7 @@ fn hares_live_among_roe_on_a_small_field() {
         for (sp, n) in [(ROE_I, roe), (HARE_I, hares)] { for j in 0..n {
             k += 1;
             let at = |salt: u64, side: i32| (fv_mind_lab::rng::hash(seed, k, salt, 0xf0) % side as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, at(1, w), at(2, h));
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, at(1, w), at(2, h));
         } }
         s.close_books();
         let mut b = MindBrain::new().trial("fright");

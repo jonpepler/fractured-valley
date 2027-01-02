@@ -14,7 +14,7 @@ fn founders(s: &mut Sim) {
         for j in 0..n {
             k += 1;
             let x = (k as i64 * 7919 % w as i64) as i32; let y = (k as i64 * 104_729 % h as i64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -147,7 +147,7 @@ fn mind_start(seed: u64, trials: &[&str]) -> (Sim, MindBrain) {
             k += 1;
             let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
             let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+            s.place(sp, j % 2 == 0, ALL[sp as usize].family.mature_d + 100, x, y);
         }
     }
     s.close_books();
@@ -215,7 +215,7 @@ fn a_run_saved_on_a_day_of_matings_births_and_deaths_resumes_exactly() {
     // One doe hare mates at midnight (her young are due from day 45 on); the other, the roe and the vixen give birth in the morning; a great tit starves.
     let first = s.animals.iter().position(|a| a.sp == HARE_I && a.female).unwrap();
     for (i, a) in s.animals.iter_mut().enumerate().filter(|(_, a)| a.female && a.sp != TIT_I) {
-        if i == first { a.fat = HARE.fat_max_mg; } else { a.preg_n = 2; a.preg_due = day + DAY / 4; }
+        if i == first { a.fat = ALL[HARE_I as usize].body.fat_max_mg; } else { a.preg_n = 2; a.preg_due = day + DAY / 4; }
     }
     { let a = s.animals.iter_mut().find(|a| a.sp == TIT_I).unwrap(); a.fat = 0; a.lean = a.lean_peak / 4; }
     let dead = |s: &Sim| s.stats.deaths.iter().flatten().sum::<u32>();
@@ -318,7 +318,7 @@ fn damaged_brain_sections_are_refused() {
 fn a_damaged_mind_is_refused_or_lived_with() {
     let mut s = Sim::new(5, 48, 48);
     let c = s.valley.width_cm() / 2;
-    for sp in 0..4 { s.place(sp, true, 700, c, c); s.place(sp, false, 700, c + 3_000, c); }
+    for sp in 0..fv_wildlife::species::N as u8 { s.place(sp, true, 700, c, c); s.place(sp, false, 700, c + 3_000, c); }
     s.close_books();
     let mut b = MindBrain::new();
     b.adopt(&s);
@@ -345,7 +345,7 @@ fn a_damaged_mind_is_refused_or_lived_with() {
 fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut s = Sim::new(5, 24, 24);
     let c = s.valley.width_cm() / 2;
-    for sp in 0..4 { s.place(sp, true, 700, c, c); }
+    for sp in 0..fv_wildlife::species::N as u8 { s.place(sp, true, 700, c, c); }
     s.close_books();
     let mut b = MindBrain::new();
     b.adopt(&s);
