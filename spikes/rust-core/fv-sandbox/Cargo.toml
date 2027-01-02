@@ -27,4 +27,4 @@ fv-sound = { path = "../fv-sound" }
 fv-speech = { path = "../fv-speech" }
 fv-mind-lab = { path = "../../mind-lab" }
 fv-body = { path = "../fv-body" }
-fv-game = { path = "../fv-game", features = ["bodies"] }
+fv-game = { path = "../fv-game", features = ["bodies", "sound"] }

@@ -39,7 +39,7 @@ struct Tick { from: usize, to: usize, pops: usize, kw: f64 }
 struct Run { sim: Sim, sound: Sound, packets: Vec<u8> }
 
 impl Run {
-    fn new(mut sim: Sim, ear: [i32; 3]) -> Run { let sound = Sound::new(&mut sim, ear); Run { sim, sound, packets: Vec::new() } }
+    fn new(mut sim: Sim, ear: [i32; 3]) -> Run { fv_sound::Ears::listen(&mut sim); let sound = Sound::new(ear); Run { sim, sound, packets: Vec::new() } }
     fn step(&mut self) -> Tick {
         self.sim.step();
         self.sound.after_tick(&self.sim, None);

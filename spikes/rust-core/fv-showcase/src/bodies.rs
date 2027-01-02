@@ -87,7 +87,7 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
     let (sx, sy) = ((lx - hx * back).clamp(2.0, side as f32 - 3.0), (ly - hy * back).clamp(2.0, side as f32 - 3.0));
     let mut game = Game::new(sim);
     let id = game.place_build(sx as i64, sy as i64, nz as i64 - 2, a.build, None);
-    if let Some(body) = game.bodies_mut().unwrap().get_mut(id) { body.facing = [(hx * 1000.0) as i64, (hy * 1000.0) as i64] }
+    game.face(id, [(hx * 1000.0) as i64, (hy * 1000.0) as i64]);
     // Let it land and stand before it is told anything.
     for _ in 0..4 { game.tick(); }
     match a.want {
@@ -101,7 +101,7 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
                 // Sitting and lying need open ground along the heading: a mind's
                 // heading means nothing to a sleeper, so try the four quarters.
                 for q in 0..4 {
-                    if q > 0 { if let Some(body) = game.bodies_mut().unwrap().get_mut(id) { let f = body.facing; body.facing = [-f[1], f[0]] } }
+                    if q > 0 { let f = game.bodies()?.list[0].facing; game.face(id, [-f[1], f[0]]) }
                     if game.act(id, Act::Posture(p)) != Some(fv_body::body::Outcome::Refused) { break }
                 }
             }

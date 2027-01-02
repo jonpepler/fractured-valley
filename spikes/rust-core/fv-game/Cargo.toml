@@ -11,6 +11,8 @@ bodies = ["dep:fv-body"]
 rot = ["dep:fv-rot"]
 plants = ["dep:fv-plants"]
 lives = ["bodies", "dep:fv-lives"]
+# What the page hears is kept by the tick, when asked for.
+sound = ["dep:fv-sound"]
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
@@ -18,3 +20,4 @@ fv-body = { path = "../fv-body", optional = true }
 fv-lives = { path = "../fv-lives", optional = true }
 fv-rot = { path = "../fv-rot", optional = true }
 fv-plants = { path = "../fv-plants", optional = true }
+fv-sound = { path = "../fv-sound", default-features = false, optional = true }

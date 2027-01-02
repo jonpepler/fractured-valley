@@ -35,7 +35,7 @@ fn live(ticks: u64) -> Game {
 
 fn body(g: &Game) -> &Body { &g.bodies().unwrap().list[0] }
 fn roe(g: &Game) -> &Roe { &g.lives().unwrap().list[0] }
-fn roe_mut(g: &mut Game) -> &mut Roe { &mut g.lives_mut().unwrap().1.list[0] }
+fn roe_mut(g: &mut Game) -> &mut Roe { &mut g.for_tests().lives.as_mut().unwrap().list[0] }
 fn lives(g: &Game) -> Vec<u8> { save::encode(g.lives().unwrap()) }
 fn bodies(g: &Game) -> u64 { g.bodies().unwrap().digest() }
 /// The same game, saved and opened again.
@@ -70,7 +70,7 @@ fn an_order_her_body_refuses_is_given_again() {
 fn she_lies_down_to_rest() {
     let mut a = place();
     // (Put down with a full belly: an empty one keeps her eating for three hours first.)
-    let b = &mut a.bodies_mut().unwrap().list[0];
+    let b = &mut a.for_tests().bodies.as_mut().unwrap().list[0];
     b.stomach_mass = fv_body::drink::stomach_max(b);
     let (mut since, mut rested) = (0, 0);
     for _ in 0..60 {
@@ -129,7 +129,7 @@ fn the_body_finds_its_way_round_a_wall() {
 #[test]
 fn a_life_loaded_halfway_ends_the_same() {
     let mut a = place();
-    { let (sim, lives) = a.lives_mut().unwrap(); lives.follow_the_sun(sim); }
+    { let p = a.for_tests(); p.lives.as_mut().unwrap().follow_the_sun(p.sim); }
     let mut b: Option<Game> = None;
     let mut bytes = Vec::new();
     for (k, n) in [(0, 137), (1, 410), (2, 183), (3, 270), (4, 300)] {
@@ -169,7 +169,7 @@ fn a_life_loaded_halfway_ends_the_same() {
     eprintln!("{} bytes; {refused} changes refused, {} read", bytes.len(), read.len());
     assert!(refused > 100);
     for (g, l) in spare.iter_mut().zip(read) {
-        *g.lives_mut().unwrap().1 = l;
+        *g.for_tests().lives = Some(l);
         run(g, 40);
     }
 }
@@ -231,7 +231,7 @@ fn the_sun_moves_only_when_asked() {
     let was = a.sim().sky;
     run(&mut a, 1_300);
     assert_eq!(a.sim().sky, was);
-    { let (sim, lives) = a.lives_mut().unwrap(); lives.follow_the_sun(sim); }
+    { let p = a.for_tests(); p.lives.as_mut().unwrap().follow_the_sun(p.sim); }
     let first = a.sim().sky;
     assert_ne!(first, was);
     run(&mut a, 2_400);

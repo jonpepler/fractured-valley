@@ -57,8 +57,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    pub fn new(sim: &mut Sim, listener: [i32; 3]) -> Sound {
-        Ears::listen(sim);
+    pub fn new(listener: [i32; 3]) -> Sound {
         Sound {
             ears: Ears::new(),
             rooms: Rooms::default(),

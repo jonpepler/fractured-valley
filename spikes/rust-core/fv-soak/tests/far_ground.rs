@@ -24,7 +24,7 @@ fn play(seed: u64, sum: &mut Tally) {
         let (x, y) = (2 + d.below(nx - 4) as i64, 2 + d.below(ny - 4) as i64);
         let Some(top) = (0..g.sim().world.nz as i64).rev().find(|&z| fv_body::ground::solid(&g.sim().world, [x, y, z])) else { continue };
         let id = g.place_build(x, y, top + 1, Build::MAN, None);
-        let b = g.bodies_mut().unwrap().get_mut(id).unwrap();
+        let b = g.for_tests().bodies.as_mut().unwrap().get_mut(id).unwrap();
         // Thirsty and full at once, by hand: water moved from the tissue.
         (b.thirst, b.frame, b.bladder) = (b.thirst + 300_000_000, b.frame - 300_000_000, b.bladder + 300_000_000);
     }
@@ -32,7 +32,7 @@ fn play(seed: u64, sum: &mut Tally) {
         let ids: Vec<u64> = g.bodies().map_or(Vec::new(), |b| b.list.iter().map(|b| b.id).collect());
         for id in ids {
             match d.below(30) {
-                0 => { let (sim, bodies) = g.parts_mut().unwrap(); sum.bled += (bodies.bleed(id, 1_000_000 * (1 + d.below(100)) as i64, sim).unwrap().mass > 0) as u32 },
+                0 => { let p = g.for_tests(); sum.bled += (p.bodies.as_mut().unwrap().bleed(id, 1_000_000 * (1 + d.below(100)) as i64, p.sim).unwrap().mass > 0) as u32 },
                 1 => sum.relieved += matches!(g.act(id, Act::Relieve), Some(Outcome::Relieved { .. })) as u32,
                 _ => {}
             }

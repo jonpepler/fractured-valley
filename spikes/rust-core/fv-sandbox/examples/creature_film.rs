@@ -49,7 +49,7 @@ struct Stage { game: Game, ears: Ears, creatures: Creatures, rooms: Rooms, viewe
 impl Stage {
     fn new(f: &mut Film, sim: Sim) -> Stage {
         let mut s = Stage { game: Game::new(sim), ears: Ears::new(), creatures: Creatures::default(), rooms: Rooms::default(), viewer: fv_core::view::Viewer::new() };
-        Ears::listen(s.game.sim_mut());
+        s.game.listen(true);
         s.ears.sense(s.game.sim());
         f.synth = fv_sound::synth::Synth::new(SR);
         f.synth.volume = 0.01;
@@ -264,7 +264,7 @@ fn wings_and_fall(out: &str) {
         f.title(if bird { "A great tit of 18 g takes off, flies and lands" } else { "A man of 65 kg dies on his feet and comes down on soil" });
         for r in 0..4 { f.say(r, "") }
         for k in 0..if bird { 60 } else { 90 } {
-            if k == 10 { if bird { s.game.act(id, Does::FlyTo { goal: [70 * CELL, 16 * CELL + CELL / 2, 4 * CELL] }); } else { let (sim, bodies) = s.game.parts_mut().unwrap(); assert!(bodies.collapse(id, sim)) } }
+            if k == 10 { if bird { s.game.act(id, Does::FlyTo { goal: [70 * CELL, 16 * CELL + CELL / 2, 4 * CELL] }); } else { let p = s.game.for_tests(); assert!(p.bodies.as_mut().unwrap().collapse(id, p.sim)) } }
             let at = s.at(id);
             let ear = if bird { [48, 6, 14] } else { [46, -4, 18] };
             let (ev, h) = s.step(ear);
@@ -352,7 +352,7 @@ fn two_talk(out: &str) {
                 for (k, i) in pair.into_iter().enumerate() {
                     let age = (m.w.age(i).max(0) / 365) as u8;
                     let id = s.place(64 - d / 2 + k as i64 * d, 16, 7, Build::villager(m.w.ext3.female[i], age));
-                    if let Some(b) = s.game.bodies_mut().unwrap().get_mut(id) { b.facing = [if k == 0 { 1000 } else { -1000 }, 0] }
+                    s.game.face(id, [if k == 0 { 1000 } else { -1000 }, 0]);
                     placed.push((i, id));
                 }
                 s.sense();
@@ -395,7 +395,7 @@ fn closer(out: &str) {
     let (nx, ny) = (128usize, 128usize);
     let mut s = Stage::new(&mut f, field(Lie::Grass, nx, ny).0);
     s.game.set_wind(1_500, 500);
-    let ids: Vec<u64> = [(Build::WOMAN, 57i64, 1_000), (Build::MAN, 71, -1_000)].into_iter().map(|(b, x, face)| { let id = s.place(x, 64, 7, b); s.game.bodies_mut().unwrap().get_mut(id).unwrap().facing = [face, 0]; id }).collect();
+    let ids: Vec<u64> = [(Build::WOMAN, 57i64, 1_000), (Build::MAN, 71, -1_000)].into_iter().map(|(b, x, face)| { let id = s.place(x, 64, 7, b); s.game.face(id, [face, 0]); id }).collect();
     s.sense();
     for _ in 0..40 { s.step([64, 64, 23]); }
     for scale in [1u32, 2, 4, 8, 14] {

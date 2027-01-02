@@ -102,7 +102,7 @@ pub fn run(w: &World, s: Spec) {
         let (x, y) = (a.at[0] - cx, a.at[1] - cy);
         if x < 2.0 || y < 2.0 || x >= side as f32 - 2.0 || y >= side as f32 - 2.0 { continue }
         let id = game.place_build(x as i64, y as i64, nz as i64 - 2, a.build, None);
-        if let Some(body) = game.bodies_mut().unwrap().get_mut(id) { body.facing = [(a.heading.cos() * 1000.0) as i64, (a.heading.sin() * 1000.0) as i64] }
+        game.face(id, [(a.heading.cos() * 1000.0) as i64, (a.heading.sin() * 1000.0) as i64]);
         ids.push((id, a.clone()));
     }
     for _ in 0..4 { game.tick(); }
@@ -141,7 +141,7 @@ pub fn run(w: &World, s: Spec) {
                 let quarters = [away, [-away[1], away[0]], [away[1], -away[0]], [-away[0], -away[1]]];
                 let mut done = false;
                 for f in quarters {
-                    if let Some(body) = game.bodies_mut().unwrap().get_mut(*id) { body.facing = f }
+                    game.face(*id, f);
                     if game.act(*id, Act::Posture(p)) != Some(fv_body::body::Outcome::Refused) { done = true; break }
                 }
                 // No room in any of the four quarters: the body is left standing,
@@ -175,10 +175,10 @@ pub fn run(w: &World, s: Spec) {
     for c in bottom.iter().take(3) {
         let (x, y) = (c[0] - s.corner[0], c[1] - s.corner[1]);
         for k in 0..100 {
-            game.sim_mut().schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(400) } });
+            game.for_tests().sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(400) } });
         }
     }
-    game.sim_mut().flames = Some(vec![]);
+    game.for_tests().sim.flames = Some(vec![]);
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
     let t = Instant::now();
     // FV_LIGHT_TRACE: the fire's heat release, kW, from the fall in the
@@ -295,7 +295,7 @@ pub fn run(w: &World, s: Spec) {
     let mut out_at_start = 0i128;
     if std::env::var("FV_LIGHT_PROBE").is_ok() {
         // Infrared too (lead): what each cell absorbs, kept by the light when asked (view only).
-        game.sim_mut().light.record_bands = true;
+        game.for_tests().sim.light.record_bands = true;
         let sim = game.sim();
         println!("light probe: window box x 0..{}, y 0..{}, z 0..{} cells (all {} cm; no coarse ground in a clip window); light leaving the box is booked as leaving the world (rad.rs)", C2CM, sim.world.nx, sim.world.ny, sim.world.nz);
     }

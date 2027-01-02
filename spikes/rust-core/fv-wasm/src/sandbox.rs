@@ -438,7 +438,7 @@ impl Sandbox {
     pub fn lives(&self) -> Option<&fv_lives::Lives> { self.game.lives() }
     /// The people, to set up a run or a test outside the browser.
     #[cfg(feature = "bodies")]
-    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.game.bodies_mut() }
+    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.game.for_tests().bodies.as_mut() }
 
     /// The game itself, to read.
     pub fn game(&self) -> &Game { &self.game }
@@ -465,7 +465,7 @@ impl Sandbox {
     pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.game.flora() }
     /// The plants, to change their settings (tests and examples).
     #[cfg(feature = "plants")]
-    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.game.flora_mut() }
+    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.game.for_tests().flora.as_mut() }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
     /// figures or covers yet (bodies, animals and colonies land with WO24,
     /// WO26 and WO22/25); the wind is the sim's mean wind.
@@ -495,7 +495,7 @@ impl Sandbox {
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
     /// The simulation, to set up a run outside the browser (examples).
-    pub fn sim_mut(&mut self) -> &mut Sim { self.game.sim_mut() }
+    pub fn sim_mut(&mut self) -> &mut Sim { self.game.for_tests().sim }
 
     /// The valley's drawing (if a valley) and the simulation it draws, at
     /// once (for tests driving the drawing view by view; view only).
@@ -707,7 +707,8 @@ impl Sandbox {
             let w = &self.game.sim().world;
             let at = [w.nx as i32 / 2, w.ny as i32 / 2, w.nz as i32 / 2];
             #[allow(unused_mut)]
-            let mut sound = crate::sound::Sound::new(self.game.sim_mut(), at);
+            let mut sound = crate::sound::Sound::new(at);
+            self.game.listen(true);
             // Whoever is in the middle of saying something is heard from there on.
             #[cfg(feature = "bodies")]
             if let Some(b) = self.game.bodies() {
@@ -717,7 +718,7 @@ impl Sandbox {
             self.sound = Some(sound);
         } else if !on {
             self.sound = None;
-            fv_sound::Ears::unlisten(self.game.sim_mut());
+            self.game.listen(false);
         }
     }
 

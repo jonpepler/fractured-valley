@@ -28,7 +28,7 @@ plants = ["fv-game/plants", "dep:fv-plants"]
 # Sound events read off the world and what one listener hears (fv-sound): an
 # early test. Off until the page turns it on; nothing is worked out before.
 # The browser builds have it.
-sound = ["dep:fv-sound"]
+sound = ["fv-game/sound", "dep:fv-sound"]
 # Animals living by their own minds (WO35's fv-lives) in bodies of the same
 # sandbox. Off unless asked for, and nothing changes until one is placed.
 lives = ["bodies", "fv-game/lives", "dep:fv-lives"]

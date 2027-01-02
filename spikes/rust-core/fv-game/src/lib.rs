@@ -84,6 +84,18 @@ pub struct Game {
     snow: Option<snow::Clock>,
 }
 
+/// What [`Game::for_tests`] opens.
+#[doc(hidden)]
+pub struct Parts<'a> {
+    pub sim: &'a mut Sim,
+    #[cfg(feature = "bodies")]
+    pub bodies: &'a mut Option<fv_body::Bodies>,
+    #[cfg(feature = "lives")]
+    pub lives: &'a mut Option<fv_lives::Lives>,
+    #[cfg(feature = "plants")]
+    pub flora: &'a mut Option<fv_plants::flora::Flora>,
+}
+
 impl Game {
     /// A game in any world: a box, a film's window.
     pub fn new(sim: Sim) -> Game {
@@ -125,22 +137,25 @@ impl Game {
     /// Brings everything still owed to this tick in, before it is read or changed between ticks.
     pub fn sync(&mut self) { self.sim.sync() }
 
-    // Doors for setting up a run or a test, past the order of a tick. Never in the game.
+    /// Keeps what a tick made that can be heard (the flames, the rain, what broke), or no longer.
+    /// Nothing in the world reads it (`fv_sound::Ears::listen`).
+    #[cfg(feature = "sound")]
+    pub fn listen(&mut self, on: bool) { if on { fv_sound::Ears::listen(&mut self.sim) } else { fv_sound::Ears::unlisten(&mut self.sim) } }
+
+    /// The one way past the tick and its order: everything in the game, to write to. For setting
+    /// up a test, a probe or a film between ticks; never in the game.
     #[doc(hidden)]
-    pub fn sim_mut(&mut self) -> &mut Sim { &mut self.sim }
-    #[doc(hidden)]
-    #[cfg(feature = "bodies")]
-    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.bodies.as_mut() }
-    /// The world and the bodies in it at once. (`None` before the first body.)
-    #[doc(hidden)]
-    #[cfg(feature = "bodies")]
-    pub fn parts_mut(&mut self) -> Option<(&mut Sim, &mut fv_body::Bodies)> { Some((&mut self.sim, self.bodies.as_mut()?)) }
-    #[doc(hidden)]
-    #[cfg(feature = "lives")]
-    pub fn lives_mut(&mut self) -> Option<(&mut Sim, &mut fv_lives::Lives)> { Some((&mut self.sim, self.lives.as_mut()?)) }
-    #[doc(hidden)]
-    #[cfg(feature = "plants")]
-    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.flora.as_mut() }
+    pub fn for_tests(&mut self) -> Parts<'_> {
+        Parts {
+            sim: &mut self.sim,
+            #[cfg(feature = "bodies")]
+            bodies: &mut self.bodies,
+            #[cfg(feature = "lives")]
+            lives: &mut self.lives,
+            #[cfg(feature = "plants")]
+            flora: &mut self.flora,
+        }
+    }
 
     /// The generated valley it is, if it is one.
     pub fn place(&self) -> Option<&valley::Place> { self.place.as_ref() }
@@ -525,6 +540,10 @@ impl Game {
         let Some(b) = self.bodies.as_mut() else { return Some(fv_body::body::Outcome::Refused) };
         b.act(id, act, &mut self.sim)
     }
+
+    /// Turns body `id` to face `to` (x, y; any length), at once: to put it down facing that way.
+    #[cfg(feature = "bodies")]
+    pub fn face(&mut self, id: u64, to: [i64; 2]) { if let Some(b) = self.bodies.as_mut().and_then(|b| b.get_mut(id)) { b.facing = to } }
 
     /// Send the person placed last walking (`run`: at a run) to cell (x, y).
     /// False if there's no one, or they can't now (lying, falling).
