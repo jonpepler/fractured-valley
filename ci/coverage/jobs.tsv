@@ -25,9 +25,9 @@ spikes/rust-core/fv-rot-rates	rust-core.yml fv-rot, rust-core.yml small-crates-m
 spikes/rust-core/fv-sandbox	rust-core.yml run
 spikes/rust-core/fv-showcase	figure-lab.yml fv-figure-lab
 spikes/rust-core/fv-soak	repros.yml repros (ci/soak/repros.sh), soak.yml tests, soak.yml tests (ci/soak/repros.sh)
-spikes/rust-core/fv-sound	rust-core.yml fv-core
-spikes/rust-core/fv-speech	rust-core.yml fv-core
-spikes/rust-core/fv-wasm	figure-lab.yml fv-figure-lab, rust-core.yml fv-core, rust-core.yml fv-rot, rust-core.yml fv-wasm, rust-core.yml small-crates-mac
+spikes/rust-core/fv-sound	rust-core.yml fv-sound, rust-core.yml small-crates-mac
+spikes/rust-core/fv-speech	rust-core.yml fv-sound, rust-core.yml small-crates-mac
+spikes/rust-core/fv-wasm	figure-lab.yml fv-figure-lab, rust-core.yml fv-rot, rust-core.yml fv-sound, rust-core.yml fv-wasm, rust-core.yml small-crates-mac
 spikes/rust-core/fv-weather	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-weather-hourly	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-wounds	rust-core.yml fv-weather, rust-core.yml small-crates-mac

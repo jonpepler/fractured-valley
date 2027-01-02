@@ -1,0 +1,33 @@
+# The macOS (Apple Silicon) half of the nightly full check: rust-core.yml's
+# Mac jobs, and `run` on Linux beside them for `compare`. Apart from
+# rust-core since 2 Jan (brief 28 row 10): GitHub has few Macs, and on most
+# nights some Mac job got none ("not acquired by Runner ... capacity"), so
+# rust-core was red for a reason nobody could mend. Here the verdict job
+# tells the two apart: red for a Mac test that failed, or when no Mac job has
+# run for four nights running (machines must still agree across makers).
+name: rust-core-mac
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '47 4 * * *' # half an hour after rust-core's night
+
+jobs:
+  mac:
+    uses: ./.github/workflows/rust-core.yml
+    with:
+      mac: true
+
+  verdict:
+    needs: mac
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which Mac jobs ran, failed, or got no machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ci/mac-verdict.mjs ${{ github.repository }} ${{ github.run_id }}
