@@ -40,6 +40,9 @@ process.stderr.write(run.stderr)
 // "test name ... FAILED" can be split by what a test prints, so the names
 // come from the "failures:" list at the end of each test file's run.
 const failed = new Set()
+// Every test that ran, so that a listed test left out of a short run isn't
+// taken for one that passed.
+const ran = new Set([...run.stdout.matchAll(/^test (\S+) \.\.\. /gm)].map(m => m[1]))
 let passed = 0
 let files = 0
 for (const part of run.stdout.split(/^running \d+ tests?$/m).slice(1)) {
@@ -55,7 +58,7 @@ const broken = run.status !== 0 && failed.size === 0
 
 const known = new Map(readFileSync('ci/cell-5cm-gaps.tsv', 'utf8').split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t')).filter(l => l[0] === name).map(l => [l[1], l]))
 const fresh = [...failed].filter(t => !known.has(t)).sort()
-const gone = [...known.keys()].filter(t => !failed.has(t)).sort()
+const gone = [...known.keys()].filter(t => ran.has(t) && !failed.has(t)).sort()
 
 say(`${passed} passed, ${failed.size} failed (${failed.size - fresh.length} known), in ${files} test files.`)
 for (const t of fresh) say(`- fails, not on the list: \`${t}\``)

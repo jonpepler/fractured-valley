@@ -8,6 +8,11 @@ name: cell-5cm
 
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: every crate and every test file, as on Sundays
+        type: boolean
+        default: true
   schedule:
     - cron: '41 2 * * *'
   push:
@@ -46,5 +51,27 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
           echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+      # 5 cm isn't in the game (lead, 2 Jan, brief 28 row 10). Sundays, and by
+      # hand: every crate, every test file. Other nights: fv-core's own tests
+      # and its test files but the eleven slowest (196 of its 214 minutes
+      # at 5 cm on 1 Jan), which the Sunday run still covers.
+      - name: Which tests tonight
+        id: which
+        env:
+          SLOW: wind_in_grass limits stomata motion gen_world levels falls reality checkpoint_fuzz drift radiation
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.full }}" = true ] || { [ "${{ github.event_name }}" = schedule ] && [ "$(date -u +%u)" = 7 ]; }; then
+            echo "args=--lib --tests" >> "$GITHUB_OUTPUT"
+          elif [ "${{ matrix.crate }}" = fv-core ]; then
+            args="--lib"
+            for f in spikes/rust-core/fv-core/tests/*.rs; do
+              t=$(basename "$f" .rs)
+              case " $SLOW " in *" $t "*) ;; *) args="$args --test $t" ;; esac
+            done
+            echo "args=$args" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
       - name: Test at 5 cm
-        run: node ci/cell-5cm.mjs ${{ matrix.crate }} --lib --tests
+        if: steps.which.outputs.args != ''
+        run: node ci/cell-5cm.mjs ${{ matrix.crate }} ${{ steps.which.outputs.args }}
