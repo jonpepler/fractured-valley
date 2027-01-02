@@ -5,17 +5,21 @@
 //!   it one day.
 //! - [`Lyneham`]: until then, 21 real years at one station in lowland
 //!   southern England.
+//! - [`blocks`]: a day in eight 3-hour blocks, for lying snow and whatever else
+//!   steps faster than a day.
 //! - [`moon()`]: where the moon stood on those nights, and how bright.
 //! - [`light`]: the monthly sunshine the station didn't record.
 //!
 //! No dependencies, and integers only. What is measured, filled in or
 //! estimated is listed in `README.md`.
 
+pub mod blocks;
 pub mod light;
 pub mod lyneham;
 pub mod moon;
 pub mod planet;
 
+pub use blocks::Block;
 pub use lyneham::Lyneham;
 pub use moon::{moon, Moon, SHARED_DAY_0};
 pub use planet::{fixed, sun_dir, Climate, Day};

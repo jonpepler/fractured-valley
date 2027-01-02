@@ -10,6 +10,8 @@ planet's own climate takes its place later, behind the same interface.
   Wiltshire (51.50 N, 1.99 W, 145 m). Source: the Met Office's own
   record, MIDAS Open station 00886; the day's dew point from the ERA5 reanalysis
   (Copernicus). Reading a day is a table lookup, so summing a week is cheap.
+- `blocks`: a day in eight 3-hour blocks, `Lyneham::blocks(day)` for the station's:
+  see "The blocks".
 - `light`: the day's light from the station's hours of sunshine; and light by the
   month, moved here from the plants' calendar, for worlds with no weather of their own.
 
@@ -69,8 +71,27 @@ Owner of every row: WO22, but the last (WO25).
 
 | What | Value | Mark | Basis |
 |---|---|---|---|
-| Rain or snow (`SNOW_BELOW_MC`) | All of a day's fall is snow when the mean is below 1 °C | [U] | The station gives one total |
+| Rain or snow in `Day` (`lyneham::SNOW_BELOW_MC`) | All of a day's fall is snow when the mean is below 1 °C | [U] | The station gives one total |
 | Light by the month (`light::global_j`), for worlds with no weather of their own | The same every year | stand-in | German climate normals |
+
+### The blocks
+
+`blocks::of(&day, number, latitude)` cuts a day into eight 3-hour blocks, 00 to 03 UTC
+first, for whatever steps faster than a day. Their water and light add up to the day's
+exactly, on all 7,665 days.
+
+| What | How | Mark | Basis |
+|---|---|---|---|
+| Temperature | From the day's lowest to its highest by 0.44 - 0.46 sin(0.9 + πt/12) + 0.11 sin(0.9 + πt/6), averaged over each block. Coldest from 03 to 06, warmest from 12 to 15, the same all year | sourced | Campbell and Norman (1998), read in the code of [TrenchR](https://github.com/trenchproject/TrenchR) 1.2.1 (`R/DTRFunctions.R`), not in the book |
+| Rain or snow (`blocks::SNOW_BELOW_MC`) | By the block's own temperature: snow below 1.0 °C | sourced | Jennings et al. (2018), Spatial variation of the rain-snow temperature threshold across the Northern Hemisphere, *Nature Communications*, [doi:10.1038/s41467-018-03629-7](https://pmc.ncbi.nlm.nih.gov/articles/PMC5861046): where the two are equally common, 1.0 °C on average, near that in Europe, -0.4 to 2.4 °C at 95 % of stations |
+| Hours of the rain (`blocks::spread`) | One block for each 2 mm, which and how much from a hash of the day's number | [U] | The station gives the day's total only |
+| Light | Shared out by the sine of the sun's height | [U] | As at the top of the air: that a low sun loses more on its way down is left out |
+| Light on a day when the sun never rises | In the two blocks around noon | [U] | Never at Lyneham |
+| Humidity | The day's vapour against saturation at the block's temperature, capped at 1 | worked out | It keeps the dew point through the day |
+
+**`Day` keeps its own split** of rain and snow, by its mean. Plants and rot add the two
+together, and the film draws by it. Only those who read blocks get the block's rule: 40 mm
+of water a year falls as snow by the blocks, 23 by the days. Don't mix the two.
 
 ### The light
 
@@ -194,6 +215,14 @@ with a link to https://open-meteo.com/.
 
 ## Known gaps
 
+- **The blocks' rain is on the calendar day, 00 to 24,** where the station's fell from 09
+  to 09. So what fell in the small hours of the next day comes early, and is told from
+  snow by the wrong night.
+- **Each day's blocks stand alone.** The evening cools towards that day's own low, not the
+  next's, so the temperature steps at midnight.
+- **The blocks' mean is below the day's** by 6 % of its range, as the day's is halfway
+  between its lowest and highest and the curve spends longer in the cold half.
+- **The coldest block is from 03 to 06 all year,** though a winter dawn is later.
 - **A day's light comes only from its hours of sunshine.** Two sunless days at the
   same time of year are equally bright, however thick the cloud was.
 - Rot can read it (`Rot::weather_ahead`), but no scene or page uses it yet, nor
