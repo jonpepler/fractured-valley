@@ -59,21 +59,9 @@ impl Mass {
 }
 const SUBS_E: [i64; SUBS] = [Sub::Plant.energy(), Sub::Fat.energy(), Sub::Lean.energy(), Sub::Inert.energy()];
 
-/// Integer square root (floor).
+/// Integer square root (floor; 0 for a negative number). The standard library's, on integers alone (no float in the tick).
 #[inline]
-pub fn isqrt(n: i64) -> i64 {
-    if n <= 0 { return 0; }
-    // Newton's method on integers, from a power of two above the root (no float in the tick).
-    let mut x: i64 = 1 << ((64 - (n as u64).leading_zeros() + 1) / 2);
-    loop {
-        let y = (x + n / x) / 2;
-        if y >= x { break; }
-        x = y;
-    }
-    while x * x > n { x -= 1; }
-    while (x + 1) * (x + 1) <= n { x += 1; }
-    x
-}
+pub fn isqrt(n: i64) -> i64 { if n <= 0 { 0 } else { (n as u64).isqrt() as i64 } }
 
 /// Distance in cm between two points (floor of the Euclidean length).
 #[inline]

@@ -9,6 +9,7 @@
 use crate::sim::RABBIT_KILL_R;
 use crate::units::*;
 use fv_mind_lab::rng::hash;
+use fv_rot_rates::{self as rates, maggots};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Habitat { Water = 0, Meadow = 1, Open = 2, Scrub = 3, Wood = 4 }
@@ -237,28 +238,26 @@ pub fn rabbit_k(tiles: &[Tile], w: i32, h: i32) -> Vec<i64> {
     k
 }
 
-/// **Seasonal rot (`Valley::day`), mirroring the engine's rot model (WO22, `fv-rot`) in integer
-/// day steps.** Air temperature by month in lowland England (°C ×10) [U: Met Office climate
-/// averages, roughly]. A carcass's soft tissue (fat and lean) is lost two ways:
-/// - **microbes**, every day: `fv-rot`'s `k_flesh`, 20 a year at 25 °C (fitted so insect-excluded
-///   carcasses keep at least half at 300 ADD; Payne 1965, Simmons et al. 2010 [S, via fv-rot]),
-///   scaled by Lloyd & Taylor 1994's soil-respiration response to temperature (1 at 25 °C), worked
-///   out offline per month: `MICROBE_PPM` (per million a day) [D];
-/// - **blowfly larvae** (`fv-rot`'s stand-in): eggs are laid on the first day after death the air is
-///   10 °C or more; the cohort's clock runs in degree-days above 9 °C (Grassberger & Reiter 2001
-///   [S, via fv-rot]); they hatch at 10, feed fully from 30 to 90 and leave at 120 (~240 ADD above
-///   0 °C; Woolf, Simmons & Singh 2016: 237–267 ADD [S, via fv-rot]); at full feed they eat
-///   `LARVAE_RATE_PM` (125 ‰) of the carcass's soft tissue at death a day at 25 °C, scaled by
-///   (T − 9)/16. A third of what they eat leaves as larvae, the rest is respired: here all of it
-///   goes to the air (the larvae are not booked in this valley) [U]. So half a carcass goes in a
-///   week of a warm summer, and in winter (no month here reaches 10 °C from November to April) a
-///   carcass loses only about 1 % a day to microbes and persists for weeks.
+/// **Seasonal rot (`Valley::day`) by the game's one rot model.** The paces and the maggots are `fv-rot-rates`', which `fv-rot` rots bodies
+/// cell by cell with; sources and reasons are there. Here a body is one lump of fat and lean and a step is a day, at the month's air
+/// temperature in lowland England (°C ×10) [U: Met Office climate averages, roughly]. A carcass's soft tissue is lost two ways:
+/// - **microbes**, every day: lean as flesh, fat as body fat, and plants (what the animal had in its gut) as food [U: no rate for a gut
+///   is in `fv-rot`] (`rot_day`);
+/// - **maggots** of a bluebottle: eggs are laid on the first day from death on that is 10 °C or more, and the brood eats two thirds of what
+///   the body died with, or of 26 g for a smaller one (`larvae_mg`). A third of it leaves as maggots, the rest is respired: here all of it
+///   goes to the air (the maggots are not booked in this valley) [U]. At May's 12 °C they are done in 17 days, in July's 17 °C in 12.
+///   No month here reaches 10 °C from November to April, so a body dead in winter loses only about 1 % a day.
+///
+/// **Not in it, as `fv-rot` has it:** microbes need days to bloom on a fresh body and keep 45 % of what they eat as tissue of their own, drying
+/// slows them, fluid drains into the soil, and beetles, or flies after rain, come after the maggots. In the cold it comes to the same (770 per
+/// mille of the soft tissue left after 30 days at 4.5 °C, `fv-rot` 761); in warm weather too little is left (known gap
+/// `a_body_in_july_lasts_as_long_in_the_valley_as_by_fv_rot`).
 /// A carcass goes to litter (dry remains and bone) after `CARCASS_ADD` degree-days above 0 °C:
 /// 700, the end of advanced decay in Megyesi, Nawrocki & Haskell 2005 [S, as placed in fv-rot's
 /// spoilage stages], or once under a gram of soft tissue is left.
 pub const TEMP_10: [i64; 12] = [45, 47, 67, 88, 120, 150, 170, 168, 145, 110, 75, 50];
-pub const MICROBE_PPM: [i64; 12] = [9_399, 9_628, 12_127, 15_175, 20_700, 26_885, 31_565, 31_077, 25_785, 18_856, 13_236, 9_979];
-pub const LARVAE_RATE_PM: i64 = 125;
+/// The month's air on day `d` since the run's start, as the engine's temperatures (thousandths of a kelvin).
+fn air_mk(d: u32) -> i64 { rates::celsius(0) + TEMP_10[month_of(d % YEAR_D)] * 100 }
 pub const CARCASS_ADD: i64 = 700;
 /// Caches rot by microbes alone (buried, out of the flies' reach [U]) and are gone after twice the
 /// degree-days [U; petrels a fox cached under a rock in July were well preserved four months later
@@ -270,20 +269,20 @@ pub fn degree_days(d0: u32, d1: u32) -> i64 {
     for d in d0..d1 { s += TEMP_10[month_of(d % YEAR_D)]; }
     s / 10
 }
-/// The blowfly larvae's feeding on day `today` of a carcass that died on day `died` (days since the
-/// run's start), as a share (per million) of its soft tissue at death: the hump at the cohort's
-/// clock (degree-days above 9 °C since the eggs, ×10) at the middle of the day, × the rate.
-pub fn larvae_ppm(died: u32, today: u32) -> i64 {
-    let warm = |d: u32| TEMP_10[month_of(d % YEAR_D)];
-    let Some(eggs) = (died..=today).find(|&d| warm(d) >= 100) else { return 0 };
-    let mut clock = 0i64;
-    for d in eggs..today { clock += (warm(d) - 90).max(0); }
-    let t = (warm(today) - 90).max(0);
-    let mid = clock + t / 2;
-    // The hump (per mille), clock ×10: 0 to 100, up to 1000 at 300, flat to 900, down to 0 at 1200.
-    let hump = if mid <= 100 { 0 } else if mid < 300 { (mid - 100) * 1000 / 200 } else if mid <= 900 { 1000 } else if mid < 1200 { (1200 - mid) * 1000 / 300 } else { 0 };
-    LARVAE_RATE_PM * hump * t / 160
+/// What microbes take on day `today` of `mg` of a body's substance `sub` (rounded down).
+pub fn rot_day(sub: Sub, mg: i64, today: u32) -> i64 {
+    let a_year = match sub { Sub::Fat => rates::FAT_A_YEAR_MILLI, Sub::Plant => rates::FOOD_A_YEAR_MILLI, _ => rates::FLESH_A_YEAR_MILLI };
+    rates::decay(mg, rates::per_year_milli(a_year), rates::f_temp(air_mk(today)), rates::DAY_MS, u32::MAX)
 }
+/// What the maggots want on day `today` of a carcass that died on day `died` (days since the run's start) with `start` mg of soft tissue (mg).
+pub fn larvae_mg(start: i64, died: u32, today: u32) -> i64 {
+    let after = |clock: i64, d: u32| maggots::clock_after(clock, air_mk(d), rates::DAY_MS, u32::MAX).unwrap_or(clock);
+    let Some(eggs) = (died..=today).find(|&d| air_mk(d) >= rates::celsius(maggots::LAID_FROM)) else { return 0 };
+    let l0 = (eggs..today).fold(0, after);
+    maggots::appetite(start * 1000, rates::LARVAE_RATE_PM, l0, after(l0, today), air_mk(today), rates::DAY_MS) / 1000
+}
+/// `larvae_mg` as a share (per million) of the soft tissue at death, for a body too big to be crowded.
+pub fn larvae_ppm(died: u32, today: u32) -> i64 { larvae_mg(1_000_000, died, today) }
 
 /// Fruit crop varies from year to year (per mille of the peak, seeded per year) [U: 500–1500].
 /// It sets from 1 August to 30 September (days 213–273).
@@ -433,15 +432,17 @@ impl Searched {
     /// The share of food `fk` searched out (per mille) at `tick`.
     #[inline]
     pub fn now(&self, fk: usize, tick: u32) -> i64 {
-        let s = self.s[fk] as i64;
+        // (Perf: in 32 bits, whose divisions are quicker. A share is a u16 and a half-life at most 7 days, so their product fits.)
+        const _: () = { let mut k = 0; while k < NS { assert!(u16::MAX as u64 * SEARCH_HALF_TICKS[k] as u64 <= u32::MAX as u64); k += 1; } };
+        let s = self.s[fk] as u32;
         if s == 0 { return 0; }
-        let half = SEARCH_HALF_TICKS[fk] as i64;
-        let dt = tick.saturating_sub(self.at) as i64;
+        let half = SEARCH_HALF_TICKS[fk];
+        let dt = tick.saturating_sub(self.at);
         let k = dt / half;
         if k >= 16 { return 0; }
         // Halved per whole half-life, then a straight line to the next half within one.
         let s = s >> k;
-        s - s * (dt % half) / (2 * half)
+        (s - s * (dt % half) / (2 * half)) as i64
     }
 }
 
@@ -799,10 +800,9 @@ impl Valley {
             }
         }
         self.rabbit_k = rabbit_k;
-        // Carcasses are fed on (`SCAVENGED_MG_D`), and they and caches rot (`MICROBE_PPM`, `larvae_ppm`); remains go to litter after
+        // Carcasses are fed on (`SCAVENGED_MG_D`), and they and caches rot (`rot_day`, `larvae_mg`); remains go to litter after
         // `CARCASS_ADD` (caches `CACHE_ADD`) degree-days.
         let today = year * YEAR_D + doy;
-        let microbe = MICROBE_PPM[month_of(doy)];
         let day_of = |t: u32| t.saturating_sub(crate::sim::EPOCH) / DAY;
         let mut keep = Vec::with_capacity(self.carcasses.len());
         for mut c in std::mem::take(&mut self.carcasses) {
@@ -814,9 +814,9 @@ impl Valley {
                 let e = take.min(c.body.get(sub));
                 c.body.0[sub as usize] -= e; self.books.edge_out.0[sub as usize] += e; take -= e;
             }
-            let mut larvae = c.start * larvae_ppm(died, today) / 1_000_000;
+            let mut larvae = larvae_mg(c.start, died, today);
             for sub in FOOD_SUBS {
-                let mut d = c.body.get(sub) * microbe / 1_000_000;
+                let mut d = rot_day(sub, c.body.get(sub), today);
                 if sub != Sub::Plant { let e = larvae.min(c.body.get(sub) - d); d += e; larvae -= e; }
                 c.body.0[sub as usize] -= d; air += d; heat += d * sub.energy();
             }
@@ -828,7 +828,7 @@ impl Valley {
         let mut keep_c = Vec::with_capacity(self.caches.len());
         for mut c in std::mem::take(&mut self.caches) {
             for sub in FOOD_SUBS {
-                let d = c.body.get(sub) * microbe / 1_000_000;
+                let d = rot_day(sub, c.body.get(sub), today);
                 c.body.0[sub as usize] -= d; air += d; heat += d * sub.energy();
             }
             if degree_days(day_of(c.made), today) > CACHE_ADD || c.body.get(Sub::Fat) + c.body.get(Sub::Lean) < 1000 {

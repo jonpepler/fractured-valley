@@ -63,7 +63,7 @@
 //! base, which brings the resolved onset forward. τ is the tuned number
 //! (`tau_ms`, 40 min); onset changes sharply between 40 and 45 min.
 
-use crate::air3d::{Air, G_MM};
+use crate::air3d::{part, Air, G_MM};
 use crate::moist3d::{Moist, CPD, CV, CW, LF, L0, RV};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -152,7 +152,7 @@ struct Eq { t: i64, f: i64, qv: i64, qn: i64 }
 /// Saturation equilibrium of `md` µg of dry air with energy `e` and total
 /// water `w` at level k, at constant energy (as `Moist::micro`'s step,
 /// iterated three times).
-fn equil(mo: &Moist, air: &Air, k: usize, md: i64, e: i64, w: i64) -> Eq {
+fn equil(mo: &Moist, air: &Air, k: usize, md: i64, e: i128, w: i64) -> Eq {
     let (t, _) = mo.temp_of(air, k, md, e, w, 0);
     let qs = mo.qsat(t, k, 0) as i128;
     if (w as i128) * 1_000_000_000 <= qs * md as i128 { return Eq { t, f: 0, qv: w, qn: 0 } }
@@ -237,7 +237,7 @@ impl Conv {
             // Water: Δq·m = 6.5·E·V/w_s, E = LE/L with L ≈ 2.5 MJ/kg (µg).
             let dw = 6_500 * ls.max(0) as i128 * a_dz / (2_500 * self.ws_mm_s as i128);
             w += dw as i64;
-            e += de as i64 + (dw as i128 * Moist::s_vap(mo.temp(air, i0).0, Moist::gz(air, k0)) as i128 / 1_000_000) as i64;
+            e += de + dw * Moist::s_vap(mo.temp(air, i0).0, Moist::gz(air, k0)) as i128 / 1_000_000;
         }
         let z0 = air.zc[k0];
         // Environment per level, filled as the plume rises: T, Tv.
@@ -258,11 +258,11 @@ impl Conv {
             if air.solid[i] || air.m[i] <= 0 { break }
             // Mixing with the cell.
             let amt = self.entrain(air, k0, k, p);
-            e += share(air.e[i], amt, air.m[i]) - share(e, amt, p);
+            e += part(air.e[i], amt, air.m[i]) - part(e, amt, p);
             w += share(air.q[i] + air.qc[i] + air.qr[i], amt, air.m[i]) - share(w, amt, p);
             let mut s = equil(mo, air, k, p, e, w);
             let r = self.rainout(air, k, p, &s);
-            if r > 0 { w -= r; e -= (r as i128 * Moist::s_cond(s.t, Moist::gz(air, k), s.f) as i128 / 1_000_000) as i64; s.qn -= r }
+            if r > 0 { w -= r; e -= r as i128 * Moist::s_cond(s.t, Moist::gz(air, k), s.f) as i128 / 1_000_000; s.qn -= r }
             if s.qn > 0 && kbase == 0 { kbase = k }
             let (t_e, tv_e) = env(k);
             te[k] = t_e;
@@ -309,7 +309,7 @@ impl Conv {
         // Only the levels up to the plume's top count; a deep plume's
         // inhibition is part of its path but not of its CAPE.
         // ---- 2. closure ----
-        let h = |k: usize| (air.e[base + k] as i128 * 1_000_000 / air.m[base + k] as i128) as i64; // mJ/kg
+        let h = |k: usize| (air.e[base + k] * 1_000_000 / air.m[base + k] as i128) as i64; // mJ/kg
         let sdry = |k: usize, t: i64| CPD * t + G_MM * air.zc[k] / 1_000; // mJ/kg
         let dh_src = (h(k0 + 1) - h(k0)) as i128;
         let m0 = air.m[i0] as i128;
@@ -326,7 +326,7 @@ impl Conv {
         }
         if g <= 0 { return }
         let target = cape as i128 * dt as i128 / self.tau_ms as i128; // mJ/kg
-        let mut a = (target * S / g * scale / 1_000_000) as i64;
+        let mut a = (target * S / g * scale / 1_000_000).min(i64::MAX as i128) as i64;
         for k in k0..=top { a = a.min(air.m[base + k] / 3) }
         if a <= 0 { return }
         // ---- 3. transfer ----
@@ -337,14 +337,15 @@ impl Conv {
         let kd = if truncated && self.spread_mm > 0 && kbase > k0 && kbase < top { kbase } else { top };
         let nd = (top - kd + 1) as i128;
         let pm = |k: usize| -> i64 { if k <= kd { a } else if k > top { 0 } else { (a as i128 * (top + 1 - k) as i128 / nd) as i64 } };
-        let old: Vec<[i64; 5]> = (k0..=top).map(|k| { let i = base + k; [air.m[i], air.e[i], air.q[i], air.qc[i], air.qr[i]] }).collect();
+        // (Energy, second of the five, needs more than 64 bits in a wide cell: bug 106.)
+        let old: Vec<[i128; 5]> = (k0..=top).map(|k| { let i = base + k; [air.m[i] as i128, air.e[i], air.q[i] as i128, air.qc[i] as i128, air.qr[i] as i128] }).collect();
         let o = |k: usize| old[k - k0];
-        let mut d = vec![[0i64; 5]; top - k0 + 1];
-        let take = |src: [i64; 5], amt: i64| -> [i64; 5] { [amt, share(src[1], amt, src[0]), share(src[2], amt, src[0]), share(src[3], amt, src[0]), share(src[4], amt, src[0])] };
+        let mut d = vec![[0i128; 5]; top - k0 + 1];
+        let take = |src: [i128; 5], amt: i64| -> [i128; 5] { let of = |v: i128| if src[0] <= 0 { 0 } else { part(v, amt, src[0] as i64) }; [amt as i128, of(src[1]), of(src[2]), of(src[3]), of(src[4])] };
         // Source → plume.
         let s0 = take(o(k0), a);
         for f in 0..5 { d[0][f] -= s0[f] }
-        let (mut pe, mut pw) = (s0[1], s0[2] + s0[3] + s0[4]);
+        let (mut pe, mut pw) = (s0[1], (s0[2] + s0[3] + s0[4]) as i64);
         // Compensating subsidence: k + 1 → k.
         for k in k0..top {
             let sv = take(o(k + 1), pm(k + 1));
@@ -359,43 +360,43 @@ impl Conv {
             if amt > 0 {
                 // Plume → cell, split as the plume's equilibrium here.
                 let s = equil(mo, air, k, p, pe, pw);
-                let (de, dw) = (share(pe, amt, p), share(pw, amt, p));
+                let (de, dw) = (part(pe, amt, p), share(pw, amt, p));
                 let dv = share(s.qv, dw, pw.max(1)).min(dw);
-                d[j][0] += amt; d[j][1] += de; d[j][2] += dv; d[j][3] += dw - dv;
+                d[j][0] += amt as i128; d[j][1] += de; d[j][2] += dv as i128; d[j][3] += (dw - dv) as i128;
                 pe -= de; pw -= dw;
                 // Cell → plume.
                 let ce = take(o(k), amt);
                 for f in 0..5 { d[j][f] -= ce[f] }
-                pe += ce[1]; pw += ce[2] + ce[3] + ce[4];
+                pe += ce[1]; pw += (ce[2] + ce[3] + ce[4]) as i64;
             }
             let s = equil(mo, air, k, p, pe, pw);
             let r = self.rainout(air, k, p, &s);
             if r > 0 {
-                let er = (r as i128 * Moist::s_cond(s.t, Moist::gz(air, k), s.f) as i128 / 1_000_000) as i64;
+                let er = r as i128 * Moist::s_cond(s.t, Moist::gz(air, k), s.f) as i128 / 1_000_000;
                 pw -= r; pe -= er;
-                d[j][4] += r; d[j][1] += er;
+                d[j][4] += r as i128; d[j][1] += er;
                 rain += r;
             }
             if s.qn > 0 && based == 0 { based = k as u8 }
             if k == top {
                 let s = equil(mo, air, k, p, pe, pw);
                 let qn = s.qn.clamp(0, pw);
-                d[j][0] += p; d[j][1] += pe; d[j][2] += pw - qn; d[j][3] += qn;
+                d[j][0] += p as i128; d[j][1] += pe; d[j][2] += (pw - qn) as i128; d[j][3] += qn as i128;
             } else if k >= kd {
                 // Detrain pm(k) − pm(k + 1) here, split as the plume's equilibrium.
                 let dk = p - pm(k + 1);
                 if dk > 0 {
                     let s = equil(mo, air, k, p, pe, pw);
-                    let (de, dw) = (share(pe, dk, p), share(pw, dk, p));
+                    let (de, dw) = (part(pe, dk, p), share(pw, dk, p));
                     let dv = share(s.qv, dw, pw.max(1)).min(dw);
-                    d[j][0] += dk; d[j][1] += de; d[j][2] += dv; d[j][3] += dw - dv;
+                    d[j][0] += dk as i128; d[j][1] += de; d[j][2] += dv as i128; d[j][3] += (dw - dv) as i128;
                     pe -= de; pw -= dw;
                 }
             }
         }
         for (j, dd) in d.iter().enumerate() {
             let i = base + k0 + j;
-            air.m[i] += dd[0]; air.e[i] += dd[1]; air.q[i] += dd[2]; air.qc[i] += dd[3]; air.qr[i] += dd[4];
+            air.m[i] += dd[0] as i64; air.e[i] += dd[1]; air.q[i] += dd[2] as i64; air.qc[i] += dd[3] as i64; air.qr[i] += dd[4] as i64;
             debug_assert!(air.m[i] > 0 && air.q[i] >= 0 && air.qc[i] >= 0 && air.qr[i] >= 0, "conv3d: negative at level {}", k0 + j);
         }
         self.books.lifted += a as i128;

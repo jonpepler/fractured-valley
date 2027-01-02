@@ -9,6 +9,8 @@ description = "Spike (WO26): wild animals with bodies, minds and ecology in a st
 fv-mind-lab = { path = "../mind-lab" }
 # What living things look like, for the renderer (WO28): plain data, no dependencies.
 fv-draw = { path = "../rust-core/fv-draw" }
+# How fast dead bodies rot: `fv-rot`'s own paces, without the engine it rots cells of.
+fv-rot-rates = { path = "../rust-core/fv-rot-rates" }
 
 [dev-dependencies]
 # The game's weather, whose snow the animals can be given (`tests/given_snow.rs`).
@@ -16,3 +18,14 @@ fv-weather = { path = "../rust-core/fv-weather" }
 
 [profile.release]
 debug = false
+
+# A quicker memory allocator, for the programs that run a valley for years (`examples/long.rs`); never in the game.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
+# For the valleys that run for years (`examples/long.rs`): the same results, about an eighth sooner, and a minute longer to build. Not for tests,
+# which would each be linked this way.
+[profile.long]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

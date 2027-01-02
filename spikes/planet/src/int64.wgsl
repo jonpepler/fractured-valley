@@ -1,5 +1,5 @@
 // 64- and 128-bit integer arithmetic on 32-bit words, copied from
-// spikes/rust-core/fv-gpu/src/common.wgsl (its generic part, unchanged).
+// spikes/rust-core/fv-gpu/src/common.wgsl (its generic part, as it was before its divisions were made smaller).
 // An i64 is a vec2<u32> (x low word), an i128 a vec4<u32>. Each op gives
 // exactly the bits Rust's i64/i128 give where Rust doesn't overflow.
 

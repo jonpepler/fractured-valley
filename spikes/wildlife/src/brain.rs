@@ -326,13 +326,21 @@ const OWN_SEARCH_T: u32 = DAY;
 /// How many patches it lately fed at an animal keeps in mind (`Wild::lately`) [U].
 pub const LATELY_MAX: usize = 16;
 
-/// What patch `pi` looks to be worth to this animal from where it can see it (its best food, by what stands there).
-fn patch_worth(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize) -> i64 {
-    let diet = diet_now(a);
-    (0..NFK).filter(|&fk| fk != CARRION_FK && diet[fk] != 0).map(|fk| { let (ti, mg) = p.best[pi][fk]; if mg <= 0 { 0 } else {
-        if let Some(c) = covered(sim, fk) { return patch_hunt(sim, c, p, a, pi, fk, &diet, false); }
-        let d = live_in(&sim.valley.tiles[ti as usize], fk, a.sp, sim);
-        worth_fr(sim, a.sp, fk, d, diet[fk], sim.valley.tiles[ti as usize].hab) } }).max().unwrap_or(0)
+/// What patch `pi` looks to be worth to this animal from where it can see it (its best food, by what stands there), or `most` if it is worth
+/// more (it looks no further then). `diet`: `diet_now`.
+fn patch_worth(sim: &Sim, p: &Patches, a: &crate::body::Animal, diet: &[i64; NFK], pi: usize, most: i64) -> i64 {
+    let mut best = 0;
+    for fk in 0..NFK {
+        if best >= most { return most; }
+        let (ti, mg) = p.best[pi][fk];
+        if fk == CARRION_FK || diet[fk] == 0 || mg <= 0 { continue; }
+        let t = &sim.valley.tiles[ti as usize];
+        best = best.max(match covered(sim, fk) {
+            Some(c) => patch_hunt(sim, c, p, a, pi, fk, diet, false),
+            None => worth_fr(sim, a.sp, fk, live_in(t, fk, a.sp, sim), diet[fk], t.hab),
+        });
+    }
+    best.min(most)
 }
 
 /// **An animal's own long-run rate of feeding** (`Mind::forage_rate`), the average the marginal value theorem has it leave a patch below
@@ -834,6 +842,9 @@ pub struct MindBrain {
     /// (Tests only: what the mind chose this tick, before this layer's own rules.)
     #[cfg(test)]
     chose: Option<Intent>,
+    /// How many threads the minds are asked on each tick (1 unless set). The answers are the same for any number (`Shared`).
+    pub threads: usize,
+    crew: Option<crate::crew::Crew>,
     pub minds: Vec<Wild>,
     pub patches: Option<Patches>,
     /// A spatial index of animals by 64 m cell, rebuilt each tick: `cells[c]..cells[c + 1]` of
@@ -841,10 +852,7 @@ pub struct MindBrain {
     cells: Vec<u32>,
     items: Vec<u32>,
     grid_tick: u32,
-    /// Reused buffers (no allocation per tick): animals near, last tick's sightings, seen things.
-    near_buf: Vec<usize>,
-    dists_buf: Vec<(u32, i32)>,
-    seen_buf: Vec<Seen>,
+    buffers: Buffers,
     /// Thinks taken, ticks idle, nights slept (measures).
     pub thinks: u64,
     pub idles: u64,
@@ -869,8 +877,29 @@ pub struct MindBrain {
     bounds: Bounds,
     /// (A measure, for diagnosis.) Whether the last full sense held food worth eating (available).
     pub food_seen: bool,
-    /// The felt hours `sense` worked out for the animal deciding now (used again by `decide`).
-    felt_h: i64,
+}
+
+/// **What all animals look at while they decide.** Nothing here, nor in the world, changes until every animal has decided, and a mind changes
+/// nothing but itself: so each can be asked on any thread and in any order, with the same answer (`MindBrain::decide_all`).
+#[derive(Clone, Copy)]
+struct Shared<'a> { patches: &'a Patches, cells: &'a [u32], items: &'a [u32], bounds: &'a Bounds, forage: Forage }
+
+/// Working lists of a thread while it asks minds: animals near, last tick's sightings, seen things. With one thread they are kept from tick to
+/// tick; with more, each thread makes its own each tick.
+#[derive(Default)]
+struct Buffers { near: Vec<usize>, dists: Vec<(u32, i32)>, seen: Vec<Seen> }
+
+/// What an animal does this tick, and what is counted of it (`MindBrain::count`).
+struct Decided {
+    intent: Intent,
+    /// What its mind chose, before this layer's own rules: as an intent, and as a column of `Overruled`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    chose: Intent,
+    act: usize,
+    ruled: Option<Rule>,
+    /// Whether it thought, and if so whether it saw food worth eating; whether it slept a night.
+    thought: Option<bool>,
+    night: bool,
 }
 
 const GRID_CM: i32 = 6_400;
@@ -977,7 +1006,7 @@ impl MindBrain {
     /// **The game's animals.** The game, the tested valleys and every test build their minds here and nowhere else, so that what is judged is what is
     /// played: from 22 to 25 December the valleys had bounded home ranges and the game did not. Anything different is a named `trial`.
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: true, forage: Forage::default(), bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, buffers: Buffers::default(), threads: 1, crew: None, thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: true, forage: Forage::default(), bounds: Bounds { day: u32::MAX, ..Default::default() }, food_seen: false, #[cfg(test)] chose: None }
     }
     /// These animals with one thing changed, for trials, by name. Before any has a mind.
     ///
@@ -1056,11 +1085,11 @@ impl MindBrain {
         for c in 1..self.cells.len() { self.cells[c] += self.cells[c - 1]; }
         self.items.clear();
         self.items.resize(sim.animals.len(), 0);
-        let mut fill = std::mem::take(&mut self.near_buf);
+        let mut fill = std::mem::take(&mut self.buffers.near);
         fill.clear();
         fill.extend(self.cells.iter().map(|&c| c as usize));
         for (i, a) in sim.animals.iter().enumerate() { let c = cell(a); self.items[fill[c]] = i as u32; fill[c] += 1; }
-        self.near_buf = fill;
+        self.buffers.near = fill;
         let mut fresh: (usize, usize) = (0, 0);
         match &mut self.patches {
             None => self.patches = Some(Patches::new(sim)),
@@ -1073,9 +1102,43 @@ impl MindBrain {
         else { let n = p.best.len(); for j in 0..fresh.1 { b.set(p, sim, (fresh.0 + j) % n, true); } }
     }
 
+    /// Which mind is animal `i`'s; it is given one if it has none.
+    fn mind_of(&mut self, sim: &Sim, i: usize) -> usize {
+        // (Minds and animals are both in id order, one for one: it is almost always at the same place.)
+        let id = sim.animals[i].id;
+        if self.minds.get(i).is_some_and(|w| w.id == id) { return i; }
+        if let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) { return k; }
+        self.add(sim, id);
+        self.minds.binary_search_by_key(&id, |w| w.id).unwrap()
+    }
+
+    /// Count what `a` decided (measures only), and give it back.
+    fn count(&mut self, sim: &Sim, a: &crate::body::Animal, d: Decided) -> Intent {
+        #[cfg(test)]
+        { self.chose = Some(d.chose); }
+        if d.night { self.nights += 1; }
+        match d.thought { Some(food) => { self.thinks += 1; self.food_seen = food; } None => self.idles += 1 }
+        let o = &mut self.overruled[a.sp as usize][(a.age_d(sim.tick) < follow_to_d(a.species())) as usize];
+        o.chose[d.act] += 1;
+        if let Some(q) = d.ruled { o.by[q as usize][d.act] += 1; }
+        d.intent
+    }
+
+    #[cfg(test)]
+    fn sense(&mut self, sim: &Sim, i: usize, k: usize) -> Sense {
+        let shared = Shared { patches: self.patches.as_ref().unwrap(), cells: &self.cells, items: &self.items, bounds: &self.bounds, forage: self.forage };
+        shared.sense(sim, i, &mut self.minds[k], &mut self.buffers, felt_rate(sim, &sim.animals[i])).0
+    }
+    #[cfg(test)]
+    fn full_sense(&self, sim: &Sim, i: usize, k: usize, s: &mut Sense) {
+        Shared { patches: self.patches.as_ref().unwrap(), cells: &self.cells, items: &self.items, bounds: &self.bounds, forage: self.forage }.full_sense(sim, i, &self.minds[k], s);
+    }
+}
+
+impl Shared<'_> {
     /// Animals other than `i` within `r` cm of it (indices into `sim.animals`), in index order.
     fn near_within(&self, sim: &Sim, i: usize, r: i32, out: &mut Vec<usize>) {
-        let (gw, gh) = Self::grid_dims(sim);
+        let (gw, gh) = MindBrain::grid_dims(sim);
         let a = &sim.animals[i];
         let (x, y) = (a.x, a.y);
         let (c0x, c1x) = ((((x - r).max(0)) / GRID_CM).min(gw - 1), ((x + r).max(0) / GRID_CM).min(gw - 1));
@@ -1095,9 +1158,10 @@ impl MindBrain {
         out.sort_unstable();
     }
 
-    /// What animal `i` (mind `k`) senses this tick between thinks: its body, the creatures in
-    /// sight, and the food it is eating. Positions in patches. `full_sense` adds the rest.
-    fn sense(&mut self, sim: &Sim, i: usize, k: usize) -> Sense {
+    /// What animal `i` (its mind `w`) senses this tick between thinks: its body, the creatures in
+    /// sight, and the food it is eating. Positions in patches. `full_sense` adds the rest. `fed`: what the last tick's eating paid
+    /// (`felt_rate`). With it, the hours it feels it has left (`felt_hours`).
+    fn sense(self, sim: &Sim, i: usize, w: &mut Wild, buffers: &mut Buffers, fed: Option<i64>) -> (Sense, i64) {
         let a = &sim.animals[i];
         let sp = a.species();
         let (tx, ty) = sim.valley.tile_of(a.x, a.y);
@@ -1105,13 +1169,13 @@ impl MindBrain {
         let drowsy = drowsy_now(sim, a);
         // How much sleep it is short of, which the mind weighs with the hour (`mind::Config::sleep_debt`).
         let (drowsy, debt) = if self.forage.sleep_times(a.sp).is_some() {
-            let need = self.minds[k].awake as i32 / 1000;
+            let need = w.awake as i32 / 1000;
             (bridge::levels_drowsy(sleep_levels(a.sp, drowsy), need), need)
-        } else { (drowsy, (self.minds[k].awake as i64 * 1000 / SLEEP_DEBT_FULL as i64).min(1000) as i32) };
+        } else { (drowsy, (w.awake as i64 * 1000 / SLEEP_DEBT_FULL as i64).min(1000) as i32) };
         // Hunger: how empty the fat store is (the time left before starving, as a share of a full
         // store's), damped by a full gut (food still to come in).
         let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
-        let mut hunger = hunger_felt(a.sp, a.condition(), a.protein_short(), gut, self.minds[k].sated);
+        let mut hunger = hunger_felt(a.sp, a.condition(), a.protein_short(), gut, w.sated);
         // A den-raiser feels its family's hunger as its own until it has their load in its mouth
         // (`Sim::provision_target`): a dog fox ate till he was full, lay up, and his mate starved.
         if let Some((j, want)) = sim.family_need(i) {
@@ -1130,24 +1194,23 @@ impl MindBrain {
         // Past the old cap (`harm1`): the time left before starving at rest, on the mind lab's one
         // scale (1000 at `HARM_H` hours left, 2000 at none).
         let hours = felt_hours(a);
-        self.felt_h = hours;
         if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
         let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3], debt, lying: false };
-        let mut seen = std::mem::take(&mut self.seen_buf);
+        let mut seen = std::mem::take(&mut buffers.seen);
         seen.clear();
         // Sleep is the mind's own (a nap, which its own rules end: a surprise, pain, a pressing
         // need), so the body is never reported asleep. A sleeping animal sees little.
         // Creatures: in sight unless hidden by cover (cover at the other's tile cuts sight by up to
         // 80 %).
         let sight = if matches!(a.intent, Intent::Sleep) { SLEEP_SIGHT_CM } else { sp.sight_cm };
-        let prev = std::mem::take(&mut self.minds[k].last_seen);
-        let mut dists = std::mem::take(&mut self.dists_buf);
+        let prev = std::mem::take(&mut w.last_seen);
+        let mut dists = std::mem::take(&mut buffers.dists);
         dists.clear();
-        let mut near = std::mem::take(&mut self.near_buf);
+        let near = &mut buffers.near;
         // (Perf: those within sight by squared distance first, and only they are sorted into id
         // order; `isqrt` floors, so d > sight exactly when the square is at least (sight + 1)².)
-        self.near_within(sim, i, sight, &mut near);
-        for &j in &near {
+        self.near_within(sim, i, sight, near);
+        for &j in near.iter() {
             let b = &sim.animals[j];
             let d = dist(a.x, a.y, b.x, b.y) as i32;
             let cov = COVER[sim.valley.tile_at(b.x, b.y).hab as usize];
@@ -1171,17 +1234,16 @@ impl MindBrain {
             seen.push(Seen { id: b.id, kind: b.sp.into(), x: bx, y: by, approaching, available: edible_now });
             dists.push((b.id, d));
         }
-        self.near_buf = near;
-        self.dists_buf = prev;
-        self.minds[k].last_seen = dists;
+        buffers.dists = prev;
+        w.last_seen = dists;
         // What food is worth to it, for its mind to weigh (`Mind::forage_rate`): what last tick's eating paid, and below the food in sight.
         let mut of: Vec<(u32, i64)> = vec![];
-        let got = felt_rate(sim, a).map(|x| x * RATE_ONE);
+        let got = fed.map(|x| x * RATE_ONE);
         // Between thinks: the food being eaten, still in sight, with what is on it now.
-        let w = &self.minds[k];
+        let w = &*w;
         if let (Some(Action::Eat { entity }), Some(mut e)) = (w.mind.cont, w.eating) {
             if e.id == entity {
-                let fear = 1000 + self.fear(k);
+                let fear = 1000 + fear(w);
                 e.available = if dark_for(sim, a) { false } else if e.id >= CACHE_BASE {
                     sim.valley.caches.iter().find(|c| c.id == e.id - CACHE_BASE).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp))
                 } else if e.id >= CARCASS_BASE {
@@ -1190,7 +1252,7 @@ impl MindBrain {
                     // As the full sense judges it, by the same rule (`net_worth`): what it finds underfoot, what it sees on the patch next to it.
                     // (Next to it was priced by what it would find there, which a think then judged by sight, so the meal stopped and was taken
                     // up again: 3 % of great tits' thinks in May.)
-                    let p = self.patches.as_ref().unwrap();
+                    let p = self.patches;
                     let (pi, fk) = (((e.id - PATCH_BASE) / PATCH_STRIDE) as usize, ((e.id - PATCH_BASE) % PATCH_STRIDE) as usize);
                     let (ti, mg) = p.best[pi][fk];
                     let t = &sim.valley.tiles[ti as usize];
@@ -1205,22 +1267,22 @@ impl MindBrain {
                 seen.push(e);
             }
         }
-        Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![], worth: Some(ml::Worth { of, got, trip: None }) }
+        (Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![], worth: Some(ml::Worth { of, got, trip: None }) }, hours)
     }
 
     /// The sense for a think: the creatures of `s` (the same sighting, so "approaching" holds),
     /// and the food patches, cover, water and carcasses in sight in place of the food being eaten.
-    fn full_sense(&self, sim: &Sim, i: usize, k: usize, s: &mut Sense) {
+    fn full_sense(self, sim: &Sim, i: usize, w: &Wild, s: &mut Sense) {
         let a = &sim.animals[i];
         let sp = a.species();
         let (pcx, pcy) = (s.body.x, s.body.y);
         let seen = &mut s.seen;
         if seen.last().is_some_and(|e| e.id >= PATCH_BASE) { seen.pop(); }
         let sight = if matches!(a.intent, Intent::Sleep) { SLEEP_SIGHT_CM } else { sp.sight_cm };
-        let p = self.patches.as_ref().unwrap();
+        let p = self.patches;
         let r = (sight / TILE_CM / PATCH).max(1);
         let diet = diet_now(a);
-        let fear = 1000 + self.fear(k);
+        let fear = 1000 + fear(w);
         // The best few food patches in sight by what this species wants of them, plus the patch
         // underfoot; nearest cover; water.
         // (**A limit on attention, and the ranking is this layer's, not the mind's**: it weighs only the four foods shown to it.)
@@ -1238,7 +1300,7 @@ impl MindBrain {
         let worms_out = diet[7] != 0 && worms_out_now(sim);
         let fks = &fks[..n_fk];
         let tiles = &sim.valley.tiles;
-        let b = &self.bounds;
+        let b = self.bounds;
         let spi = a.sp as usize;
         let gmax = b.gmax[spi];
         let nest = sim.nest_of(i);
@@ -1311,10 +1373,10 @@ impl MindBrain {
             if x1 < p.pw { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x1, py, d); } }
         }
         // (What each is worth, net of the walk. Which is worth eating, or leaving for another, the mind weighs.)
-        if let Some(w) = &mut s.worth {
-            w.trip = if self.forage.new_ground && !dark && ranges(sim, a) { Some(trip_of(sim, p, a, i, r)) } else { None };
-            w.of.clear();
-            for (_, e) in here[..n_here].iter().chain(&top[..n_top]) { w.of.push((e.id, net_worth(sim, p, a, &self.minds[k], &diet, &found, e, pcx, pcy) * RATE_ONE)); }
+        if let Some(worth) = &mut s.worth {
+            worth.trip = if self.forage.new_ground && !dark && ranges(sim, a) { Some(trip_of(sim, p, a, i, r)) } else { None };
+            worth.of.clear();
+            for (_, e) in here[..n_here].iter().chain(&top[..n_top]) { worth.of.push((e.id, net_worth(sim, p, a, w, &diet, &found, e, pcx, pcy) * RATE_ONE)); }
         }
         for (_, e) in &here[..n_here] { seen.push(*e); }
         for (_, s) in &top[..n_top] { seen.push(*s); }
@@ -1352,7 +1414,6 @@ impl MindBrain {
                 let (cx, cy) = sim.valley.tile_of(c.x, c.y);
                 seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS.into(), x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
             }
-            let w = &self.minds[k];
             let mut mine: Vec<(i64, u32, i32, i32)> = w.caches.iter().map(|&(cid, x, y)| (dist(a.x, a.y, x, y), cid, x, y)).collect();
             mine.sort_unstable();
             for &(_, cid, x, y) in mine.iter().take(2) {
@@ -1369,14 +1430,236 @@ impl MindBrain {
         }
     }
 
-    /// The mind's present fear (per mille) from its danger node's activation.
     /// How much food (mg on a tile) is hidden from the mind as too thin: `gud_for`, raised by fear; nothing with `thinfood`.
-    fn hidden_under(&self, sim: &Sim, a: &crate::body::Animal, fk: usize, fear: i64) -> i64 { if self.forage.thin_food { 0 } else { gud_for(sim, a, fk) * fear / 1000 } }
-    fn fear(&self, k: usize) -> i64 {
-        let m = &self.minds[k].mind;
-        m.mods.stress.clamp(0, 1000) as i64
+    fn hidden_under(self, sim: &Sim, a: &crate::body::Animal, fk: usize, fear: i64) -> i64 { if self.forage.thin_food { 0 } else { gud_for(sim, a, fk) * fear / 1000 } }
+
+    /// What animal `i`, its mind `w`, does this tick. Not for a nestling (`in_nest`).
+    fn decide(self, sim: &Sim, i: usize, w: &mut Wild, buffers: &mut Buffers) -> Decided {
+        let a = &sim.animals[i];
+        let id = a.id;
+        // What it got at a feeding ground last tick, for its memory of grounds.
+        let paid = felt_rate(sim, a);
+        if let Some(x) = paid {
+            let (tx, ty) = sim.valley.tile_of(a.x, a.y);
+            let pw = (sim.valley.w + PATCH - 1) / PATCH;
+            note_fed(a.sp, w, ((ty / PATCH) * pw + tx / PATCH) as u32, x, sim.tick, !self.forage.new_ground);
+        }
+        // Caches: it remembers those it made last tick, and forgets one it smells empty or gone.
+        if crate::sim::caches(a.species()) {
+            for c in &sim.valley.caches {
+                if c.owner == id && c.made + 1 == sim.tick && !w.caches.iter().any(|e| e.0 == c.id) {
+                    if w.caches.len() >= CACHES_KNOWN { w.caches.remove(0); }
+                    w.caches.push((c.id, c.x, c.y));
+                }
+            }
+            w.caches.retain(|&(cid, x, y)| dist(a.x, a.y, x, y) > CACHE_SMELL_CM
+                || sim.valley.caches.iter().find(|c| c.id == cid).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(a.species())));
+        }
+        // A cheap sense first (creatures, and the food being eaten); the full sense only if a think
+        // is due.
+        let (mut s, hours) = self.sense(sim, i, w, buffers, paid);
+        // Sleep is the mind's: when to lie down and when to wake. The body counts how long it has been awake, and a sleep of
+        // `NIGHT_MIN_TICKS` or more as a night: on waking, the mind consolidates the day (`Mind::night`) before it thinks.
+        let mut night = false;
+        // (Under the law of sleep it keeps the need itself, `SleepLaw`.)
+        let asleep = matches!(a.intent, Intent::Sleep);
+        let law = self.forage.sleep_times(a.sp);
+        w.awake = match law {
+            Some((rise, fall)) => bridge::debt_after(w.awake as i32, asleep, TICK_S, rise, fall) as u32,
+            None => if asleep { w.awake.saturating_sub(2) } else { (w.awake + 1).min(SLEEP_DEBT_FULL * 2) },
+        };
+        match (asleep, w.slept_from) {
+            (true, None) => w.slept_from = Some(sim.tick),
+            (false, Some(t)) => { w.slept_from = None; night = sim.tick - t >= if law.is_some() { NIGHT_MIN_LAW_TICKS } else { NIGHT_MIN_TICKS }; }
+            _ => {}
+        }
+        w.mind.life_h = hours.clamp(0, u16::MAX as i64) as u16;
+        let due = night || w.mind.due(&s);
+        if due { self.full_sense(sim, i, w, &mut s); }
+        let thought = due.then(|| s.seen.iter().any(|e| e.available));
+        if night { w.mind.night(&s); }
+        // (A woken mind thinks now: `live` thinks only when `due`, and nothing else may be due.)
+        if night && !w.mind.due(&s) { w.mind.procs.wake = true; }
+        let act = if w.mind.cfg.fright.is_some() {
+            // (The creatures of another kind that it sees, the nearest for their size first.)
+            let mut v: Vec<(i64, usize, i32)> = w.last_seen.iter().filter_map(|&(oid, _)| {
+                let j = sim.index_of(oid)?;
+                let size = size_against(&sim.animals[j], a);
+                (sim.animals[j].sp != a.sp && size >= TOO_SMALL).then(|| (dist(sim.animals[j].x, sim.animals[j].y, a.x, a.y) * 1000 / size as i64, j, size))
+            }).collect();
+            v.sort_unstable();
+            v.truncate(fv_mind_lab::fright::HELD);
+            let now = clock_s(sim.tick) as u64 * 1000;
+            w.looks.forget(now, 60_000);
+            let near: Vec<fv_mind_lab::fright::Near> = v.iter().map(|&(_, j, size)| {
+                let b = &sim.animals[j];
+                fv_mind_lab::fright::Near { kind: b.sp.into(), ..fv_mind_lab::fright::near(b.id, size, (a.x, a.y), (b.x, b.y), w.looks.see(b.id, b.x, b.y, now)) }
+            }).collect();
+            w.mind.live_near(&s, &near, hiding_young(a, sim.tick), clock_s(sim.tick))
+        } else { w.mind.live(&s) };
+        // Between thinks, a sense holding only the food being eaten is the body's check that it
+        // can go on eating, not a sight for the next think to take in again.
+        if !due && s.seen.len() == 1 && w.eating.is_some_and(|e| e.id == s.seen[0].id) && w.mind.buffered.last().is_some_and(|b| b.tick == s.tick) { w.mind.buffered.pop(); }
+        // Sated once hunger falls below what makes it eat; hungry again once the gut has emptied by
+        // the band (`s` reports the banded hunger while sated).
+        w.sated = s.body.hunger < ml::EAT_AT;
+        if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
+        let mut intent = to_intent(sim, a, act, &s);
+        // (From where the thing is, and not from the middle of its patch.)
+        if let (Intent::Flee { .. }, Some(b)) = (intent, w.mind.fear.flight.and_then(|id| sim.index_of(id))) { intent = Intent::Flee { from_x: sim.animals[b].x, from_y: sim.animals[b].y }; }
+        // (Standing to look after a fright, it isn't walked to cover.)
+        let looks_about = act == Action::Freeze && w.mind.cfg.fright.is_some();
+        // (`coverground`: how to walk the patch it chose to hunt is the mind's habit, `mind::Config::quarter`. It smells the voles or rabbits a tile
+        // holds, not whether the ground was searched.)
+        if w.mind.cfg.quarter.is_some() {
+            match (act, intent) {
+                (Action::Eat { entity }, Intent::Forage { food: food @ (Food::Voles | Food::Rabbits), .. }) if sim.sw.cover.is_some() => {
+                    let (pi, pc) = (((entity - PATCH_BASE) / PATCH_STRIDE) as i32, PATCH * TILE_CM);
+                    let pw = (sim.valley.w + PATCH - 1) / PATCH;
+                    let (x0, y0) = (pi % pw * pc, pi / pw * pc);
+                    let area = ((x0, y0), ((x0 + pc).min(sim.valley.width_cm()) - 1, (y0 + pc).min(sim.valley.height_cm()) - 1));
+                    let smell = |p: (i32, i32)| {
+                        let of = |fk: usize, half: i64| { let d = live_in(sim.valley.tile_at(p.0, p.1), fk, a.sp, sim); d * 1000 / (d + half).max(1) };
+                        of(3, species::HALF_MG[a.sp as usize][3]).max(of(8, crate::sim::RABBIT_HALF_MG))
+                    };
+                    if let Some((x, y)) = w.mind.next_leg(sim.tick, pi as u32, (a.x, a.y), area, a.species().forage_cm, smell) { intent = Intent::Forage { x, y, food }; }
+                }
+                _ => w.mind.leg_done((a.x, a.y)),
+            }
+        }
+        let chose = intent;
+        let mut ruled: Option<Rule> = None;
+        // A cache of its own that is gone: it goes to the very spot, and there smells that it is empty and
+        // forgets it. (Sent to the middle of the patch, out of smelling range, foxes stood there for days
+        // waiting to eat, and starved.)
+        if let Action::Eat { entity } = act {
+            if entity >= CACHE_BASE && !sim.valley.caches.iter().any(|c| c.id == entity - CACHE_BASE) {
+                if let Some(&(_, x, y)) = w.caches.iter().find(|c| c.0 == entity - CACHE_BASE) { intent = Intent::Walk { x, y }; ruled = Some(Rule::GoneCache); }
+            }
+        }
+        if ranges(sim, a) && !self.forage.new_ground {
+            let p = self.patches;
+            // A fox on a search goes on with it, though its mind would call it back to the place it set
+            // out from, unless it is frightened or goes to an animal it sees or food worth eating. (Called back at each
+            // think, it paced a few metres out and back all night, up to 39 km, and found nothing.)
+            let called_back = a.sp == FOX_I && w.quest.is_some() && w.mind.mods.arousal < 300
+                && matches!(act, Action::WalkTo { x, y } if !s.seen.iter().any(|e| (e.x, e.y) == (x, y) && (e.available || e.id < PATCH_BASE)));
+            if due {
+                // What it sees of the grounds it remembers updates them (found grazed down, or not).
+                let r = (a.species().sight_cm / (PATCH * TILE_CM)).max(1);
+                let diet = diet_now(a);
+                for j in 0..w.fed.len() {
+                    let pi = w.fed[j].0 as usize;
+                    let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
+                    let d = (px - s.body.x).abs().max((py - s.body.y).abs());
+                    // (By what stands there: less than it remembers, and it knows it for grazed down.)
+                    if d > 0 && d <= r { w.fed[j].1 = patch_worth(sim, p, a, &diet, pi, w.fed[j].1 as i64) as i32; }
+                }
+                // (Food worth eating in reach would have been eaten; food worth it further off in
+                // sight, the best first (`full_sense` keeps them best first), is where to go; the
+                // mind's own "go to what I see" doesn't always carry a staying mind there.)
+                let bar = w.mind.forage_bar(&s.body);
+                let priced = |id: u32| s.worth.as_ref().and_then(|w| w.of.iter().find(|x| x.0 == id)).map(|x| x.1);
+                let in_reach = s.seen.iter().any(|e| e.available && priced(e.id).is_none_or(|x| x >= bar) && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 1);
+                let pc = PATCH * TILE_CM;
+                let seen_food = s.seen.iter().find(|e| w.mind.forage_pick == Some(e.id)).map(|e| (e.x * pc + pc / 2, e.y * pc + pc / 2));
+                // A fox goes first to meat it knows of, a carcass in sight or a cache it remembers, the
+                // nearest: they are made to be come back to (Macdonald 1976 [S, second-hand]: foxes find
+                // nearly all of their own again). (Without it the search led away from the cache its mind
+                // was making for, and a starving fox paced between the two, 700 m from buried food.)
+                let meat = (a.sp == FOX_I).then(|| s.seen.iter().filter(|e| e.available && e.id >= CARCASS_BASE)
+                    .map(|e| (e.x * pc + pc / 2, e.y * pc + pc / 2)).min_by_key(|&(x, y)| (dist(a.x, a.y, x, y), x, y))).flatten();
+                w.quest = if (act == Action::Stay || called_back) && !w.mind.napping && !in_reach && !w.sated && w.mind.fatigue_of(0, &s.body) < ml::NAP_AT {
+                    Some(meat.or(w.quest).or(seen_food).unwrap_or_else(|| quest_target(sim, p, a, w, sim.nest_of(i))))
+                } else { None };
+            } else if act != Action::Stay && !called_back || w.mind.napping { w.quest = None; }
+            if let Some((qx, qy)) = w.quest {
+                // (The last step goes there too: a great tit flies 135 m a tick, further than its
+                // quartering walk.)
+                if dist(a.x, a.y, qx, qy) <= a.species().walk_cm as i64 { w.quest = None; }
+                intent = Intent::Walk { x: qx, y: qy };
+                ruled = Some(if act == Action::Stay { Rule::Search } else { Rule::SearchKept });
+            }
+        }
+        // Flight at the last moment (instinct, ruling R3: looming is recognised without learning):
+        // a hunter coming closer within the species' flight initiation distance makes the body bolt,
+        // whatever the mind had chosen; the mind sees the flight and learns from it.
+        let fid = FLIGHT_CM[a.sp as usize];
+        if fid > 0 && w.mind.cfg.fright.is_none() && !matches!(intent, Intent::Flee { .. }) {
+            let hiding = hiding_young(a, sim.tick);
+            let looming = w.last_seen.iter().filter(|&&(_, d)| d <= fid).filter_map(|&(oid, d)| {
+                let j = sim.index_of(oid)?;
+                let b = &sim.animals[j];
+                // Looming: any other kind, at least a quarter of my size, closing on me faster than
+                // it walks (instinct; no recognition needed).
+                let big = b.sp != a.sp && b.live_g() * 4 >= a.live_g();
+                let rushing = b.moved > b.species().walk_cm && dist(b.x, b.y, a.x, a.y) <= d as i64;
+                // Startle: a big other kind right on top of it (within a quarter of the flight
+                // distance), moving or not, makes a grown animal bolt; only the young sit tight
+                // (a leveret's or a fawn's defence is to hide) [U: hares and deer let a predator
+                // close in a form or bed, then bolt at close range; Stankowich 2008 review].
+                let grown = a.lean * 2 >= a.species().lean_mg;
+                let close = grown && dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4;
+                // A leveret in its form bolts only from a rush that is right on it.
+                let rushing = rushing && (!hiding || dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4);
+                (big && (rushing || close)).then_some((d, b.x, b.y))
+            }).min();
+            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; ruled = Some(Rule::Bolt); }
+        }
+        // Roosting (instinct, [U]): a tired animal with nothing pressing (not running, hunting or eating), out of cover, sets out for the
+        // nearest cover it can see on the skyline; lying down, there or on the way, is the mind's choice. It goes only when calm.
+        // (What its mind sends it to can be anywhere, so it keeps going only while not hungry.)
+        let going = std::mem::take(&mut w.roosting) && matches!(act, Action::WalkTo { .. });
+        if !looks_about && (matches!(intent, Intent::Rest | Intent::Alert) || going) && w.mind.fatigue_of(0, &s.body) >= ml::NAP_AT && !w.mind.napping {
+            let p = self.patches;
+            let pi = ((s.body.y) * p.pw + s.body.x) as usize;
+            let fed = s.body.hunger < ml::WAKE_HUNGER || dark_for(sim, a);
+            if p.cover[pi] < 600 && w.mind.mods.arousal < 300 && fed {
+                if let Some(ci) = p.far_cover[pi] {
+                    let pc = PATCH * TILE_CM;
+                    intent = Intent::Walk { x: (ci as i32 % p.pw) * pc + pc / 2, y: (ci as i32 / p.pw) * pc + pc / 2 };
+                    w.roosting = true;
+                    ruled = Some(Rule::ToCover);
+                }
+            }
+        }
+        buffers.seen = std::mem::take(&mut s.seen);
+        // Hiding young and their mothers (`species::lies_up`; see `lie_up` and `visit_young`).
+        if crate::species::lies_up(a.sp) && !matches!(intent, Intent::Flee { .. }) {
+            if let Some(t) = lie_up(sim, a, intent) { if t != intent { ruled = Some(Rule::LieUp); } intent = t; }
+            else if let Some(t) = visit_young(sim, a) { if t != intent { ruled = Some(Rule::VisitYoung); } intent = t; }
+        }
+        // Taking food home (`Sim::provision_target`): with a full load, or done hunting for now, a
+        // den-raiser walks to the family it feeds; `Sim::deliver` hands it over there.
+        if a.load.total() > 0 && !matches!(intent, Intent::Flee { .. }) {
+            if let Some((j, want)) = sim.family_need(i) {
+                if a.load.total() >= want || matches!(intent, Intent::Rest | Intent::Sleep | Intent::Alert) {
+                    let b = &sim.animals[j];
+                    intent = Intent::Walk { x: b.x, y: b.y };
+                    ruled = Some(Rule::FoodHome);
+                }
+            }
+        }
+        // A young animal not yet weaned keeps close to its mother unless fleeing or eating: it is
+        // shown the places she uses (22.11.2). (A young that lies up, from weaning.)
+        if let Some(mid) = a.mother {
+            let from = crate::species::lies_up_d(a.sp);
+            if a.age_d(sim.tick) >= from && a.age_d(sim.tick) < follow_to_d(a.species()) {
+                if let Some(mi) = sim.index_of(mid) {
+                    let m = &sim.animals[mi];
+                    let far = dist(a.x, a.y, m.x, m.y) > 1_500;
+                    if far && !matches!(intent, Intent::Flee { .. }) { intent = Intent::Walk { x: m.x, y: m.y }; ruled = Some(Rule::NearMother); }
+                }
+            }
+        }
+        // (A measure: which rule had the last word, over what the mind had chosen.)
+        let act = match act { Action::Stay => 0, Action::Sleep => 1, Action::WalkTo { .. } => 2, Action::Eat { .. } => 3, _ => 4 };
+        Decided { intent, chose, act, ruled, thought, night }
     }
 }
+
+/// The mind's present fear (per mille) from its danger node's activation.
+fn fear(w: &Wild) -> i64 { w.mind.mods.stress.clamp(0, 1000) as i64 }
 
 /// What the food `e` in sight would pay, net of the walk to it: underfoot, what the animal finds there (`found_in_patch`);
 /// elsewhere what it sees standing on the patch's cached best tile, read live, but no more than it found when it last fed
@@ -1751,238 +2034,43 @@ pub const RULES: [Rule; 9] = [Rule::GoneCache, Rule::Search, Rule::SearchKept, R
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Overruled { pub chose: [u64; 5], pub by: [[u64; 5]; RULES.len()] }
 
+/// A nestling stays in the nest until it fledges (great tit: about 19 days [U]); it does not think yet, which costs nothing.
+fn in_nest(sim: &Sim, a: &crate::body::Animal) -> bool { a.species().plan == crate::species::Plan::Bird && a.age_d(sim.tick) < NESTLING_D }
+
+/// How many animals a thread takes at a time (`MindBrain::decide_all`): few, as a think costs 20 times a tick without one.
+const BLOCK: usize = 8;
+
 impl Brain for MindBrain {
     fn decide(&mut self, sim: &Sim, i: usize) -> Intent {
         self.index(sim);
-        let a = &sim.animals[i];
-        let id = a.id;
-        // A nestling stays in the nest until it fledges (great tit: about 19 days [U]); it does not
-        // think yet, which costs nothing.
-        if a.species().plan == crate::species::Plan::Bird && a.age_d(sim.tick) < NESTLING_D { return Intent::Rest; }
-        let k = match self.minds.binary_search_by_key(&id, |w| w.id) { Ok(k) => k, Err(_) => { self.add(sim, id); self.minds.binary_search_by_key(&id, |w| w.id).unwrap() } };
-        // What it got at a feeding ground last tick, for its memory of grounds.
-        if let Some(x) = felt_rate(sim, a) {
-            let (tx, ty) = sim.valley.tile_of(a.x, a.y);
-            let pw = (sim.valley.w + PATCH - 1) / PATCH;
-            note_fed(a.sp, &mut self.minds[k], ((ty / PATCH) * pw + tx / PATCH) as u32, x, sim.tick, !self.forage.new_ground);
-        }
-        // Caches: it remembers those it made last tick, and forgets one it smells empty or gone.
-        if crate::sim::caches(a.species()) {
-            let w = &mut self.minds[k];
-            for c in &sim.valley.caches {
-                if c.owner == id && c.made + 1 == sim.tick && !w.caches.iter().any(|e| e.0 == c.id) {
-                    if w.caches.len() >= CACHES_KNOWN { w.caches.remove(0); }
-                    w.caches.push((c.id, c.x, c.y));
-                }
+        if in_nest(sim, &sim.animals[i]) { return Intent::Rest; }
+        let k = self.mind_of(sim, i);
+        let shared = Shared { patches: self.patches.as_ref().unwrap(), cells: &self.cells, items: &self.items, bounds: &self.bounds, forage: self.forage };
+        let d = shared.decide(sim, i, &mut self.minds[k], &mut self.buffers);
+        self.count(sim, &sim.animals[i], d)
+    }
+    /// The same on `threads` threads.
+    fn decide_all(&mut self, sim: &Sim, out: &mut Vec<Intent>) {
+        let n = sim.animals.len();
+        // (An animal without a mind is given one when it first decides, so not while it is a nestling: just as with one thread.)
+        for i in 0..if self.threads > 1 { n } else { 0 } { if !in_nest(sim, &sim.animals[i]) { self.mind_of(sim, i); } }
+        if self.threads <= 1 || n <= BLOCK || self.minds.len() != n { for i in 0..n { let x = self.decide(sim, i); out.push(x); } return; }
+        self.index(sim);
+        let mut crew = self.crew.take().filter(|c| c.asked + 1 == self.threads).unwrap_or_else(|| crate::crew::Crew::new(self.threads - 1));
+        let mut all: Vec<Option<Decided>> = Vec::new();
+        all.resize_with(n, || None);
+        let shared = Shared { patches: self.patches.as_ref().unwrap(), cells: &self.cells, items: &self.items, bounds: &self.bounds, forage: self.forage };
+        let work = std::sync::Mutex::new(self.minds.chunks_mut(BLOCK).zip(all.chunks_mut(BLOCK)).enumerate());
+        let ask = |buffers: &mut Buffers| loop {
+            let Some((c, (minds, all))) = work.lock().unwrap().next() else { break };
+            for (j, (w, d)) in minds.iter_mut().zip(all).enumerate() {
+                let i = c * BLOCK + j;
+                if !in_nest(sim, &sim.animals[i]) { *d = Some(shared.decide(sim, i, w, buffers)); }
             }
-            w.caches.retain(|&(cid, x, y)| dist(a.x, a.y, x, y) > CACHE_SMELL_CM
-                || sim.valley.caches.iter().find(|c| c.id == cid).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(a.species())));
-        }
-        // A cheap sense first (creatures, and the food being eaten); the full sense only if a think
-        // is due.
-        let mut s = self.sense(sim, i, k);
-        // Sleep is the mind's: when to lie down and when to wake. The body counts how long it has been awake, and a sleep of
-        // `NIGHT_MIN_TICKS` or more as a night: on waking, the mind consolidates the day (`Mind::night`) before it thinks.
-        let mut night = false;
-        // (Under the law of sleep it keeps the need itself, `SleepLaw`.)
-        let asleep = matches!(a.intent, Intent::Sleep);
-        if let Some((rise, fall)) = self.forage.sleep_times(a.sp) {
-            let w = &mut self.minds[k]; w.awake = bridge::debt_after(w.awake as i32, asleep, TICK_S, rise, fall) as u32;
-        } else { let w = &mut self.minds[k]; w.awake = if matches!(a.intent, Intent::Sleep) { w.awake.saturating_sub(2) } else { (w.awake + 1).min(SLEEP_DEBT_FULL * 2) }; }
-        match (matches!(a.intent, Intent::Sleep), self.minds[k].slept_from) {
-            (true, None) => self.minds[k].slept_from = Some(sim.tick),
-            (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= if self.forage.sleep_times(a.sp).is_some() { NIGHT_MIN_LAW_TICKS } else { NIGHT_MIN_TICKS }; }
-            _ => {}
-        }
-        self.minds[k].mind.life_h = self.felt_h.clamp(0, u16::MAX as i64) as u16;
-        let due = night || self.minds[k].mind.due(&s);
-        if due { self.full_sense(sim, i, k, &mut s); self.food_seen = s.seen.iter().any(|e| e.available); }
-        if night { self.minds[k].mind.night(&s); self.nights += 1; }
-        // (A woken mind thinks now: `live` thinks only when `due`, and nothing else may be due.)
-        if night && !self.minds[k].mind.due(&s) { self.minds[k].mind.procs.wake = true; }
-        let w = &mut self.minds[k];
-        let act = if w.mind.cfg.fright.is_some() {
-            // (The creatures of another kind that it sees, the nearest for their size first.)
-            let mut v: Vec<(i64, usize, i32)> = w.last_seen.iter().filter_map(|&(oid, _)| {
-                let j = sim.index_of(oid)?;
-                let size = size_against(&sim.animals[j], a);
-                (sim.animals[j].sp != a.sp && size >= TOO_SMALL).then(|| (dist(sim.animals[j].x, sim.animals[j].y, a.x, a.y) * 1000 / size as i64, j, size))
-            }).collect();
-            v.sort_unstable();
-            v.truncate(fv_mind_lab::fright::HELD);
-            let now = clock_s(sim.tick) as u64 * 1000;
-            w.looks.forget(now, 60_000);
-            let near: Vec<fv_mind_lab::fright::Near> = v.iter().map(|&(_, j, size)| {
-                let b = &sim.animals[j];
-                fv_mind_lab::fright::Near { kind: b.sp.into(), ..fv_mind_lab::fright::near(b.id, size, (a.x, a.y), (b.x, b.y), w.looks.see(b.id, b.x, b.y, now)) }
-            }).collect();
-            w.mind.live_near(&s, &near, hiding_young(a, sim.tick), clock_s(sim.tick))
-        } else { w.mind.live(&s) };
-        // Between thinks, a sense holding only the food being eaten is the body's check that it
-        // can go on eating, not a sight for the next think to take in again.
-        if !due && s.seen.len() == 1 && w.eating.is_some_and(|e| e.id == s.seen[0].id) && w.mind.buffered.last().is_some_and(|b| b.tick == s.tick) { w.mind.buffered.pop(); }
-        // Sated once hunger falls below what makes it eat; hungry again once the gut has emptied by
-        // the band (`s` reports the banded hunger while sated).
-        w.sated = s.body.hunger < ml::EAT_AT;
-        if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
-        if due { self.thinks += 1; } else { self.idles += 1; }
-        let mut intent = to_intent(sim, a, act, &s);
-        // (From where the thing is, and not from the middle of its patch.)
-        if let (Intent::Flee { .. }, Some(b)) = (intent, self.minds[k].mind.fear.flight.and_then(|id| sim.index_of(id))) { intent = Intent::Flee { from_x: sim.animals[b].x, from_y: sim.animals[b].y }; }
-        // (Standing to look after a fright, it isn't walked to cover.)
-        let looks_about = act == Action::Freeze && self.minds[k].mind.cfg.fright.is_some();
-        // (`coverground`: how to walk the patch it chose to hunt is the mind's habit, `mind::Config::quarter`. It smells the voles or rabbits a tile
-        // holds, not whether the ground was searched.)
-        let w = &mut self.minds[k];
-        if w.mind.cfg.quarter.is_some() {
-            match (act, intent) {
-                (Action::Eat { entity }, Intent::Forage { food: food @ (Food::Voles | Food::Rabbits), .. }) if sim.sw.cover.is_some() => {
-                    let (pi, pc) = (((entity - PATCH_BASE) / PATCH_STRIDE) as i32, PATCH * TILE_CM);
-                    let pw = (sim.valley.w + PATCH - 1) / PATCH;
-                    let (x0, y0) = (pi % pw * pc, pi / pw * pc);
-                    let area = ((x0, y0), ((x0 + pc).min(sim.valley.width_cm()) - 1, (y0 + pc).min(sim.valley.height_cm()) - 1));
-                    let smell = |p: (i32, i32)| {
-                        let of = |fk: usize, half: i64| { let d = live_in(sim.valley.tile_at(p.0, p.1), fk, a.sp, sim); d * 1000 / (d + half).max(1) };
-                        of(3, species::HALF_MG[a.sp as usize][3]).max(of(8, crate::sim::RABBIT_HALF_MG))
-                    };
-                    if let Some((x, y)) = w.mind.next_leg(sim.tick, pi as u32, (a.x, a.y), area, a.species().forage_cm, smell) { intent = Intent::Forage { x, y, food }; }
-                }
-                _ => w.mind.leg_done((a.x, a.y)),
-            }
-        }
-        let mut ruled: Option<Rule> = None;
-        #[cfg(test)]
-        { self.chose = Some(intent); }
-        // A cache of its own that is gone: it goes to the very spot, and there smells that it is empty and
-        // forgets it. (Sent to the middle of the patch, out of smelling range, foxes stood there for days
-        // waiting to eat, and starved.)
-        if let Action::Eat { entity } = act {
-            if entity >= CACHE_BASE && !sim.valley.caches.iter().any(|c| c.id == entity - CACHE_BASE) {
-                if let Some(&(_, x, y)) = self.minds[k].caches.iter().find(|c| c.0 == entity - CACHE_BASE) { intent = Intent::Walk { x, y }; ruled = Some(Rule::GoneCache); }
-            }
-        }
-        if ranges(sim, a) && !self.forage.new_ground {
-            let p = self.patches.as_ref().unwrap();
-            let w = &mut self.minds[k];
-            // A fox on a search goes on with it, though its mind would call it back to the place it set
-            // out from, unless it is frightened or goes to an animal it sees or food worth eating. (Called back at each
-            // think, it paced a few metres out and back all night, up to 39 km, and found nothing.)
-            let called_back = a.sp == FOX_I && w.quest.is_some() && w.mind.mods.arousal < 300
-                && matches!(act, Action::WalkTo { x, y } if !s.seen.iter().any(|e| (e.x, e.y) == (x, y) && (e.available || e.id < PATCH_BASE)));
-            if due {
-                // What it sees of the grounds it remembers updates them (found grazed down, or not).
-                let r = (a.species().sight_cm / (PATCH * TILE_CM)).max(1);
-                for j in 0..w.fed.len() {
-                    let pi = w.fed[j].0 as usize;
-                    let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
-                    let d = (px - s.body.x).abs().max((py - s.body.y).abs());
-                    // (By what stands there: less than it remembers, and it knows it for grazed down.)
-                    if d > 0 && d <= r { w.fed[j].1 = w.fed[j].1.min(patch_worth(sim, p, a, pi).min(i32::MAX as i64) as i32); }
-                }
-                // (Food worth eating in reach would have been eaten; food worth it further off in
-                // sight, the best first (`full_sense` keeps them best first), is where to go; the
-                // mind's own "go to what I see" doesn't always carry a staying mind there.)
-                let bar = w.mind.forage_bar(&s.body);
-                let priced = |id: u32| s.worth.as_ref().and_then(|w| w.of.iter().find(|x| x.0 == id)).map(|x| x.1);
-                let in_reach = s.seen.iter().any(|e| e.available && priced(e.id).is_none_or(|x| x >= bar) && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 1);
-                let pc = PATCH * TILE_CM;
-                let seen_food = s.seen.iter().find(|e| w.mind.forage_pick == Some(e.id)).map(|e| (e.x * pc + pc / 2, e.y * pc + pc / 2));
-                // A fox goes first to meat it knows of, a carcass in sight or a cache it remembers, the
-                // nearest: they are made to be come back to (Macdonald 1976 [S, second-hand]: foxes find
-                // nearly all of their own again). (Without it the search led away from the cache its mind
-                // was making for, and a starving fox paced between the two, 700 m from buried food.)
-                let meat = (a.sp == FOX_I).then(|| s.seen.iter().filter(|e| e.available && e.id >= CARCASS_BASE)
-                    .map(|e| (e.x * pc + pc / 2, e.y * pc + pc / 2)).min_by_key(|&(x, y)| (dist(a.x, a.y, x, y), x, y))).flatten();
-                w.quest = if (act == Action::Stay || called_back) && !w.mind.napping && !in_reach && !w.sated && w.mind.fatigue_of(0, &s.body) < ml::NAP_AT {
-                    Some(meat.or(w.quest).or(seen_food).unwrap_or_else(|| quest_target(sim, p, a, w, sim.nest_of(i))))
-                } else { None };
-            } else if act != Action::Stay && !called_back || w.mind.napping { w.quest = None; }
-            if let Some((qx, qy)) = w.quest {
-                // (The last step goes there too: a great tit flies 135 m a tick, further than its
-                // quartering walk.)
-                if dist(a.x, a.y, qx, qy) <= a.species().walk_cm as i64 { w.quest = None; }
-                intent = Intent::Walk { x: qx, y: qy };
-                ruled = Some(if act == Action::Stay { Rule::Search } else { Rule::SearchKept });
-            }
-        }
-        // Flight at the last moment (instinct, ruling R3: looming is recognised without learning):
-        // a hunter coming closer within the species' flight initiation distance makes the body bolt,
-        // whatever the mind had chosen; the mind sees the flight and learns from it.
-        let fid = FLIGHT_CM[a.sp as usize];
-        if fid > 0 && self.minds[k].mind.cfg.fright.is_none() && !matches!(intent, Intent::Flee { .. }) {
-            let w = &self.minds[k];
-            let hiding = hiding_young(a, sim.tick);
-            let looming = w.last_seen.iter().filter(|&&(_, d)| d <= fid).filter_map(|&(oid, d)| {
-                let j = sim.index_of(oid)?;
-                let b = &sim.animals[j];
-                // Looming: any other kind, at least a quarter of my size, closing on me faster than
-                // it walks (instinct; no recognition needed).
-                let big = b.sp != a.sp && b.live_g() * 4 >= a.live_g();
-                let rushing = b.moved > b.species().walk_cm && dist(b.x, b.y, a.x, a.y) <= d as i64;
-                // Startle: a big other kind right on top of it (within a quarter of the flight
-                // distance), moving or not, makes a grown animal bolt; only the young sit tight
-                // (a leveret's or a fawn's defence is to hide) [U: hares and deer let a predator
-                // close in a form or bed, then bolt at close range; Stankowich 2008 review].
-                let grown = a.lean * 2 >= a.species().lean_mg;
-                let close = grown && dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4;
-                // A leveret in its form bolts only from a rush that is right on it.
-                let rushing = rushing && (!hiding || dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4);
-                (big && (rushing || close)).then_some((d, b.x, b.y))
-            }).min();
-            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; ruled = Some(Rule::Bolt); }
-        }
-        // Roosting (instinct, [U]): a tired animal with nothing pressing (not running, hunting or eating), out of cover, sets out for the
-        // nearest cover it can see on the skyline; lying down, there or on the way, is the mind's choice. It goes only when calm.
-        // (What its mind sends it to can be anywhere, so it keeps going only while not hungry.)
-        let going = std::mem::take(&mut self.minds[k].roosting) && matches!(act, Action::WalkTo { .. });
-        if !looks_about && (matches!(intent, Intent::Rest | Intent::Alert) || going) && self.minds[k].mind.fatigue_of(0, &s.body) >= ml::NAP_AT && !self.minds[k].mind.napping {
-            let p = self.patches.as_ref().unwrap();
-            let pi = ((s.body.y) * p.pw + s.body.x) as usize;
-            let fed = s.body.hunger < ml::WAKE_HUNGER || dark_for(sim, a);
-            if p.cover[pi] < 600 && self.minds[k].mind.mods.arousal < 300 && fed {
-                if let Some(ci) = p.far_cover[pi] {
-                    let pc = PATCH * TILE_CM;
-                    intent = Intent::Walk { x: (ci as i32 % p.pw) * pc + pc / 2, y: (ci as i32 / p.pw) * pc + pc / 2 };
-                    self.minds[k].roosting = true;
-                    ruled = Some(Rule::ToCover);
-                }
-            }
-        }
-        self.seen_buf = std::mem::take(&mut s.seen);
-        // Hiding young and their mothers (`species::lies_up`; see `lie_up` and `visit_young`).
-        if crate::species::lies_up(a.sp) && !matches!(intent, Intent::Flee { .. }) {
-            if let Some(t) = lie_up(sim, a, intent) { if t != intent { ruled = Some(Rule::LieUp); } intent = t; }
-            else if let Some(t) = visit_young(sim, a) { if t != intent { ruled = Some(Rule::VisitYoung); } intent = t; }
-        }
-        // Taking food home (`Sim::provision_target`): with a full load, or done hunting for now, a
-        // den-raiser walks to the family it feeds; `Sim::deliver` hands it over there.
-        if a.load.total() > 0 && !matches!(intent, Intent::Flee { .. }) {
-            if let Some((j, want)) = sim.family_need(i) {
-                if a.load.total() >= want || matches!(intent, Intent::Rest | Intent::Sleep | Intent::Alert) {
-                    let b = &sim.animals[j];
-                    intent = Intent::Walk { x: b.x, y: b.y };
-                    ruled = Some(Rule::FoodHome);
-                }
-            }
-        }
-        // A young animal not yet weaned keeps close to its mother unless fleeing or eating: it is
-        // shown the places she uses (22.11.2). (A young that lies up, from weaning.)
-        if let Some(mid) = a.mother {
-            let from = crate::species::lies_up_d(a.sp);
-            if a.age_d(sim.tick) >= from && a.age_d(sim.tick) < follow_to_d(a.species()) {
-                if let Some(mi) = sim.index_of(mid) {
-                    let m = &sim.animals[mi];
-                    let far = dist(a.x, a.y, m.x, m.y) > 1_500;
-                    if far && !matches!(intent, Intent::Flee { .. }) { intent = Intent::Walk { x: m.x, y: m.y }; ruled = Some(Rule::NearMother); }
-                }
-            }
-        }
-        // (A measure: which rule had the last word, over what the mind had chosen.)
-        let chose = match act { Action::Stay => 0, Action::Sleep => 1, Action::WalkTo { .. } => 2, Action::Eat { .. } => 3, _ => 4 };
-        let o = &mut self.overruled[a.sp as usize][(a.age_d(sim.tick) < follow_to_d(a.species())) as usize];
-        o.chose[chose] += 1;
-        if let Some(q) = ruled { o.by[q as usize][chose] += 1; }
-        intent
+        };
+        crew.run(&|| ask(&mut Buffers::default()));
+        self.crew = Some(crew);
+        for (a, d) in sim.animals.iter().zip(all) { let x = d.map_or(Intent::Rest, |d| self.count(sim, a, d)); out.push(x); }
     }
     fn born(&mut self, sim: &Sim, id: u32) { self.add(sim, id); }
     fn watches(&self, sim: &Sim, i: usize) -> Vec<u32> {
@@ -2077,6 +2165,8 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                         };
                         // (By what it can find there, `world::Searched`.)
                         let amt = amt * reach_pm(a.sp, fk as usize, sim.valley.snow) / 1000;
+                        // (Perf: it finds no more than is in reach, so a tile with less of that than both bests is not looked up.)
+                        if amt < best.0 && amt < richest.0 { continue; }
                         let amt = species::findable(amt, sim.valley.searched_at(sim.valley.idx(tx, ty), species::search_slot(a.sp, fk), sim.tick));
                         // Prefer near tiles a little (a forager doesn't cross the patch for a crumb more).
                         let dd = tiles_apart(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2);

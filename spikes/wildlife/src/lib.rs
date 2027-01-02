@@ -10,6 +10,17 @@ pub mod brain;
 pub mod climate;
 pub mod coat;
 pub mod cover;
+#[cfg(not(target_family = "wasm"))]
+mod crew;
+/// In a browser there are no more threads to start, and the thread code isn't built in: the caller does all of it.
+#[cfg(target_family = "wasm")]
+mod crew {
+    pub struct Crew { pub asked: usize }
+    impl Crew {
+        pub fn new(n: usize) -> Crew { Crew { asked: n } }
+        pub fn run(&mut self, job: &(dyn Fn() + Sync)) { job() }
+    }
+}
 pub mod draw;
 pub mod drivers;
 pub mod measure;

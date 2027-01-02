@@ -61,7 +61,7 @@ fn run(sh: &mut Shower, secs: i64) {
     }
 }
 
-fn state(sh: &Shower) -> Vec<i64> { [&sh.air.q, &sh.air.qc, &sh.air.qr, &sh.air.e, &sh.air.w].iter().flat_map(|v| v.iter().cloned()).collect() }
+fn state(sh: &Shower) -> Vec<i128> { [&sh.air.q, &sh.air.qc, &sh.air.qr, &sh.air.w].iter().flat_map(|v| v.iter().map(|&x| x as i128)).chain(sh.air.e.iter().copied()).collect() }
 
 #[test]
 fn the_closed_forms_match_the_distributions() {

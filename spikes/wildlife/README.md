@@ -6,7 +6,8 @@ Wild animals as individuals with bodies (booked matter and energy), minds (the m
 cargo test --release                          # books exact every tick, determinism
 cargo run --release --example probe           # three years with the test driver (not behaviour)
 cargo run --release --example perf -- 30 125 1 4   # cost per animal, state hash
-cargo run --release --example long -- SEED SIZE YEARS OUTDIR           # long run with minds, monthly checkpoints, resumes
+cargo run --profile long --example long -- SEED SIZE YEARS OUTDIR      # long run with minds, monthly checkpoints, resumes; WILD_THREADS=N with cores to spare
+cargo run --profile long --example day_hashes -- SEED SIZE - DAYS      # the hash of world and minds each day: is a faster build still the same valley?
 cargo run --release --example record -- --minds ...                   # CPU clip; GPU clips: render/ (own workspace)
 ```
 
@@ -22,6 +23,7 @@ Status: bodies, books, minds (mind lab), predation, the open edge, saves, measur
 | `body` | Pools (gut, fat, lean, pregnancy), digestion, growth, burn, starvation |
 | `sim` | Stepping, births, nursing, conception (stand-in), deaths, the open edge (switch), books and the state hash |
 | `brain` | Minds per animal: founding graphs per species, senses (sight, smell, looming), instincts (R3), hunger and fear, mapping decisions to intents; bounded minds (ruling C) |
+| `crew` | Threads that wait between ticks, for asking the minds on several at once (`MindBrain::threads`; off unless set): the same answers |
 | `save` | Sectioned save format with brains (`BRN1`); exact resume |
 | `measure` | Census, home ranges (MCP, kernel), CV, trends, density dependence, gate reports, seed sweeps |
 | `draw` | Animals as `fv_draw` figures (shapes, coat marks, gait hints) for the CPU recorder and the GPU `render/` crate |

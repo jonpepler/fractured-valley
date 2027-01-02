@@ -79,7 +79,7 @@
 //!
 //! Per-step phases are integer only; f64 appears only in reports.
 
-use crate::air3d::{Air, Faces, CP, THETA0};
+use crate::air3d::{part, Air, Faces, CP, THETA0};
 use crate::moist3d::Moist;
 use crate::press3d::{solve, Mg, Op, Solver};
 use std::time::Instant;
@@ -306,16 +306,16 @@ impl Nest {
     pub fn average_down(&mut self) {
         let (nz, nzf, nxf) = (self.c.nz, self.f.nz, self.f.nx);
         for y in self.y0..self.y0 + self.ph { for x in self.x0..self.x0 + self.pw { for z in 0..nz {
-            let mut s = [0i64; 5];
+            let (mut s, mut e) = ([0i64; 5], 0i128);
             for j in 0..R { for i in 0..R {
                 let col = ((y - self.y0) * R + j) * nxf + (x - self.x0) * R + i;
                 for l in 0..R {
                     let fi = col * nzf + z * R + l;
-                    s[0] += self.f.m[fi]; s[1] += self.f.e[fi]; s[2] += self.f.q[fi]; s[3] += self.f.qc[fi]; s[4] += self.f.qr[fi];
+                    s[0] += self.f.m[fi]; e += self.f.e[fi]; s[2] += self.f.q[fi]; s[3] += self.f.qc[fi]; s[4] += self.f.qr[fi];
                 }
             }}
             let ci = self.c.ci(x, y, z);
-            self.c.m[ci] = s[0]; self.c.e[ci] = s[1]; self.c.q[ci] = s[2]; self.c.qc[ci] = s[3]; self.c.qr[ci] = s[4];
+            self.c.m[ci] = s[0]; self.c.e[ci] = e; self.c.q[ci] = s[2]; self.c.qc[ci] = s[3]; self.c.qr[ci] = s[4];
         }}}
     }
 
@@ -331,7 +331,7 @@ impl Nest {
     /// uncovered coarse cells plus the patch).
     pub fn totals(&self) -> (i128, i128, i128) {
         let (mut m, mut e, mut w) = (0i128, 0i128, 0i128);
-        for i in 0..self.c.m.len() { if !self.is_covered(i) { m += self.c.m[i] as i128; e += self.c.e[i] as i128; w += (self.c.q[i] + self.c.qc[i] + self.c.qr[i]) as i128 } }
+        for i in 0..self.c.m.len() { if !self.is_covered(i) { m += self.c.m[i] as i128; e += self.c.e[i]; w += (self.c.q[i] + self.c.qc[i] + self.c.qr[i]) as i128 } }
         let (fm, fe, fw) = self.f.total();
         (m + fm, e + fe + self.c.books.work + self.f.books.work, w + fw)
     }
@@ -566,8 +566,8 @@ impl Nest {
     /// of the transport (as `Air::transport` does for its own faces).
     fn transport(&mut self, fc: &mut Faces, ff: &mut Faces, dt: i64) {
         let (ncl, nfl) = (self.c.m.len(), self.f.m.len());
-        let mut dc = vec![[0i64; 5]; ncl];
-        let mut df = vec![[0i64; 5]; nfl];
+        let mut dc = vec![[0i128; 5]; ncl];
+        let mut df = vec![[0i128; 5]; nfl];
         let mut saved = Vec::with_capacity(self.subs.len());
         for s in &self.subs {
             let v = if s.y_axis { ff.fv[s.ff] } else { ff.fu[s.ff] };
@@ -592,18 +592,18 @@ impl Nest {
                         let ea = amt * (CP as i128 * t as i128 + gz as i128 - CP as i128 * THETA0 as i128);
                         let ev = dq as i128 * Moist::s_vap(t, gz) as i128;
                         let en = (dqc + dqr) as i128 * Moist::s_cond(t, gz, fi) as i128;
-                        ((ea + ev + en) / 1_000_000) as i64
+                        (ea + ev + en) / 1_000_000
                     }
                     _ => {
-                        let phi = c.e[i] as i128 * 1_000_000 / c.m[i] as i128 + f.abase[s.zf] as i128 - c.abase[s.zf / R] as i128;
-                        (amt * phi / 1_000_000) as i64
+                        let phi = c.e[i] * 1_000_000 / c.m[i] as i128 + f.abase[s.zf] as i128 - c.abase[s.zf / R] as i128;
+                        amt * phi / 1_000_000
                     }
                 };
-                let dd = [amt as i64, de, dq, dqc, dqr];
+                let dd = [amt, de, dq as i128, dqc as i128, dqr as i128];
                 for k in 0..5 { dc[i][k] -= dd[k]; df[s.fi][k] += dd[k] }
             } else {
                 let i = s.fi;
-                let dd = [amt as i64, share(f.e[i], f.m[i]), share(f.q[i], f.m[i]), share(f.qc[i], f.m[i]), share(f.qr[i], f.m[i])];
+                let dd = [amt, part(f.e[i], amt as i64, f.m[i]), share(f.q[i], f.m[i]) as i128, share(f.qc[i], f.m[i]) as i128, share(f.qr[i], f.m[i]) as i128];
                 for k in 0..5 { df[i][k] -= dd[k]; dc[s.ci][k] += dd[k] }
             }
         }
@@ -611,13 +611,13 @@ impl Nest {
         self.c.transport(fc, dt);
         self.f.transport(ff, dt);
         for (s, &v) in self.subs.iter().zip(&saved) { if s.y_axis { ff.fv[s.ff] = v } else { ff.fu[s.ff] = v } }
-        let apply = |a: &mut Air, d: &[[i64; 5]]| {
-            for i in 0..d.len() { a.m[i] += d[i][0]; a.e[i] += d[i][1]; a.q[i] += d[i][2]; a.qc[i] += d[i][3]; a.qr[i] += d[i][4] }
+        let apply = |a: &mut Air, d: &[[i128; 5]]| {
+            for i in 0..d.len() { a.m[i] += d[i][0] as i64; a.e[i] += d[i][1]; a.q[i] += d[i][2] as i64; a.qc[i] += d[i][3] as i64; a.qr[i] += d[i][4] as i64 }
         };
         apply(&mut self.c, &dc);
         apply(&mut self.f, &df);
-        for i in 0..ncl { self.cross_c[0] -= dc[i][0] as i128; self.cross_c[1] -= dc[i][1] as i128; self.cross_c[2] -= (dc[i][2] + dc[i][3] + dc[i][4]) as i128 }
-        for i in 0..nfl { self.cross_f[0] += df[i][0] as i128; self.cross_f[1] += df[i][1] as i128; self.cross_f[2] += (df[i][2] + df[i][3] + df[i][4]) as i128 }
+        for i in 0..ncl { self.cross_c[0] -= dc[i][0]; self.cross_c[1] -= dc[i][1]; self.cross_c[2] -= dc[i][2] + dc[i][3] + dc[i][4] }
+        for i in 0..nfl { self.cross_f[0] += df[i][0]; self.cross_f[1] += df[i][1]; self.cross_f[2] += df[i][2] + df[i][3] + df[i][4] }
         self.average_down();
         // Dead coarse faces ← sums of the fine fluxes over them; velocities follow.
         let (nz, nxf, nzf) = (self.c.nz, self.f.nx, self.f.nz);

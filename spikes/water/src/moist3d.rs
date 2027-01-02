@@ -77,7 +77,7 @@ pub const H_W: i64 = 3_436_000;
 pub const RV: i64 = 461;
 
 /// The water reference's energy for `m` µg, µJ (exact: H_W is whole kJ/kg).
-pub fn h_ref(m: i64) -> i64 { m * (H_W / 1_000) }
+pub fn h_ref(m: i64) -> i128 { m as i128 * (H_W / 1_000) as i128 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MoistBooks {
@@ -111,7 +111,7 @@ pub struct Moist {
     /// q^0.875 for q in millionths (0..=100 000), as millionths.
     pow78: Vec<i64>,
     /// Precipitation landed per column this step: (µg, µJ relative without g·z, ice share ‰).
-    pub landed: Vec<(i64, i64, i64)>,
+    pub landed: Vec<(i64, i128, i64)>,
     pub books: MoistBooks,
     /// Lowest air cell per column (None: the column is solid).
     pub bottom: Vec<Option<usize>>,
@@ -280,7 +280,7 @@ impl Moist {
     /// Temperature (mK) and ice share (‰) of `md` µg of dry air with energy
     /// `e` µJ, vapour `qv` and condensate `qn` µg, at level k (a cell, or a
     /// parcel such as `conv3d`'s plume).
-    pub fn temp_of(&self, air: &Air, k: usize, md: i64, e: i64, qv: i64, qn: i64) -> (i64, i64) {
+    pub fn temp_of(&self, air: &Air, k: usize, md: i64, e: i128, qv: i64, qn: i64) -> (i64, i64) {
         let gz = Self::gz(air, k);
         let (md, qv, qn) = (md as i128, qv as i128, qn as i128);
         if md == 0 { return (THETA0, 0) }
@@ -290,7 +290,7 @@ impl Moist {
             let k0 = md * (gz as i128 - CPD as i128 * THETA0 as i128)
                 + qv * ((L0 - H_W) as i128 * 1_000 + D_MJ as i128 + gz as i128)
                 + qn * (D_MJ as i128 - H_W as i128 * 1_000 + gz as i128 - D_MJ as i128 * f as i128 / 1_000);
-            ((e as i128 * 1_000_000 - k0) / c) as i64
+            ((e * 1_000_000 - k0) / c) as i64
         };
         let mut f = 0;
         let mut t = solve(0);
@@ -332,15 +332,15 @@ impl Moist {
     pub fn add_vapour(&self, air: &mut Air, i: usize, qv: i64) {
         let (t, _) = self.temp(air, i);
         let gz = Self::gz(air, i % air.nz);
-        air.e[i] += (qv as i128 * Self::s_vap(t, gz) as i128 / 1_000_000) as i64;
+        air.e[i] += qv as i128 * Self::s_vap(t, gz) as i128 / 1_000_000;
         air.q[i] += qv;
     }
 
     /// Specific energy (mJ/kg, relative, without g·z) water vapour would have
     /// at the temperature of cell i: what the surface's evaporation brings.
-    pub fn vapour_energy(&self, air: &Air, i: usize, m: i64) -> i64 {
+    pub fn vapour_energy(&self, air: &Air, i: usize, m: i64) -> i128 {
         let (t, _) = self.temp(air, i);
-        (m as i128 * Self::s_vap(t, 0) as i128 / 1_000_000) as i64
+        m as i128 * Self::s_vap(t, 0) as i128 / 1_000_000
     }
 
     /// Phases after transport: saturation adjustment, Kessler, fall.
@@ -444,7 +444,7 @@ impl Moist {
         self.sgs_cloud = sgs;
         // 3. Fall, from the state after the processes, all shares first.
         for v in self.landed.iter_mut() { *v = (0, 0, 0) }
-        let mut moves: Vec<(usize, i64, i64, i64)> = Vec::new(); // (from, mass, energy, f)
+        let mut moves: Vec<(usize, i64, i128, i64)> = Vec::new(); // (from, mass, energy, f)
         for i in 0..n {
             if air.qr[i] == 0 || air.solid[i] || skip.is_some_and(|s| s[i / nz]) { continue }
             let k = i % nz;
@@ -452,7 +452,7 @@ impl Moist {
             let vt = self.vt_rain + (self.vt_snow - self.vt_rain) * f / 1_000;
             let amt = ((air.qr[i] as i128 * vt as i128 * dts / (air.dz[k] as i128 * 1_000)) as i64).min(air.qr[i]);
             if amt == 0 { continue }
-            let e = (amt as i128 * Self::s_cond(t, Self::gz(air, k), f) as i128 / 1_000_000) as i64;
+            let e = amt as i128 * Self::s_cond(t, Self::gz(air, k), f) as i128 / 1_000_000;
             moves.push((i, amt, e, f));
         }
         for (i, amt, e, f) in moves {
@@ -463,12 +463,12 @@ impl Moist {
                 air.qr[i - 1] += amt; air.e[i - 1] += e;
             } else {
                 // Lands: its energy without g·z leaves the air (g·z stays as heat).
-                let el = e - (amt as i128 * Self::gz(air, k) as i128 / 1_000_000) as i64;
+                let el = e - amt as i128 * Self::gz(air, k) as i128 / 1_000_000;
                 air.e[i] -= el;
                 let c = i / nz;
                 let l = &mut self.landed[c];
                 l.0 += amt; l.1 += el; l.2 = f;
-                self.books.to_ground_m += amt as i128; self.books.to_ground_e += el as i128;
+                self.books.to_ground_m += amt as i128; self.books.to_ground_e += el;
             }
         }
         self.ns.set(self.ns.get() + t0.elapsed().as_nanos());

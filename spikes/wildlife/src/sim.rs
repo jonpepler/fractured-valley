@@ -19,6 +19,8 @@ use std::hash::{Hash, Hasher};
 pub trait Brain {
     /// Called once per tick for each living animal, in id order, before bodies act.
     fn decide(&mut self, sim: &Sim, i: usize) -> Intent;
+    /// Every animal's `decide`, in id order, onto the end of `out`.
+    fn decide_all(&mut self, sim: &Sim, out: &mut Vec<Intent>) { for i in 0..sim.animals.len() { let x = self.decide(sim, i); out.push(x); } }
     /// An animal was born, arrived or died (`alive` false): keep per-animal state in step.
     fn born(&mut self, _sim: &Sim, _id: u32) {}
     fn died(&mut self, _id: u32, _cause: Cause) {}
@@ -393,7 +395,7 @@ impl Sim {
         // Minds decide, in id order, from the state at the start of the tick.
         let n = self.animals.len();
         let mut intents = Vec::with_capacity(n);
-        for i in 0..n { intents.push(brain.decide(self, i)); }
+        brain.decide_all(self, &mut intents);
         // Where everyone stood at the start of the tick: hunts are resolved from here, so a catch
         // doesn't depend on whether the prey's id came before the hunter's (it moved first, and
         // a hunter within a run's reach then landed on it exactly).

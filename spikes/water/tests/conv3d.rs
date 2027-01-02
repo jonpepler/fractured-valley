@@ -31,12 +31,26 @@ fn wk_box(n: usize, dx: i64) -> Air {
 
 fn totals(a: &Air) -> ([i128; 4], Vec<i64>) {
     let s = |v: &Vec<i64>| v.iter().map(|&x| x as i128).sum::<i128>();
-    ([s(&a.m), s(&a.e), s(&a.q) + s(&a.qc) + s(&a.qr), 0], a.m.clone())
+    ([s(&a.m), a.e.iter().sum(), s(&a.q) + s(&a.qc) + s(&a.qr), 0], a.m.clone())
 }
 
 fn nothing_negative(a: &Air) {
     assert!(a.m.iter().all(|&v| v > 0), "a cell emptied of air");
     assert!(a.q.iter().chain(&a.qc).chain(&a.qr).all(|&v| v >= 0), "negative water");
+}
+
+/// The energy of a wide cell of air is more than 64 bits hold from 1,638.4 m on: it used to be
+/// stored wrapped round, so the air aloft was thousands of degrees off (WO31 bug 106). At every
+/// width the box holds the same air, at the same temperatures.
+#[test]
+fn a_wide_box_holds_the_same_air_as_a_narrow_one() {
+    let temps = |dx: i64| { let a = wk_box(1, dx); let mo = a.moist.as_ref().unwrap(); (0..a.nz).map(|k| mo.temp(&a, k).0).collect::<Vec<_>>() };
+    let narrow = temps(409_600);
+    assert!(narrow.iter().all(|t| (220_000..305_000).contains(t)), "{narrow:?}");
+    for dx in [819_200, 1_638_400, 3_276_800] {
+        let wide = temps(dx);
+        assert!(wide.iter().zip(&narrow).all(|(a, b)| (a - b).abs() <= 1), "{dx} mm wide: {wide:?} mK, not {narrow:?}");
+    }
 }
 
 /// Warms the lowest cell of column c by `mk` and moistens it by `ppb` (a sunlit surface layer).
@@ -56,9 +70,6 @@ fn call(a: &mut Air, cv: &mut Conv, dt: i64) {
     a.moist = Some(mo);
 }
 
-/// (Not proof at 3.2 km: there the plume's energy doesn't fit in 64 bits and
-/// wraps round, in `Conv`'s own sums, and this passes on the wrapped figure:
-/// WO31 bug 106, 28 Dec 2026. At 409.6 m nothing wraps.)
 #[test]
 fn a_plume_moves_air_energy_and_water_but_makes_none() {
     // A heated, moistened surface cell under WK82: the plume lifts air,
@@ -80,9 +91,6 @@ fn a_plume_moves_air_energy_and_water_but_makes_none() {
     }
 }
 
-/// (Not proof at 3.2 km: there the plume's energy doesn't fit in 64 bits and
-/// wraps round, in `Conv`'s own sums, and this passes on the wrapped figure:
-/// WO31 bug 106, 28 Dec 2026. At 409.6 m nothing wraps.)
 #[test]
 fn at_409_m_a_plume_stops_at_cloud_base_and_at_3_km_it_rains() {
     // Scale awareness: σ = πR²/Δx² ≥ 1 at 409.6 m, so a condensing plume

@@ -41,6 +41,7 @@
 //!
 //! Records are flushed and synced before each checkpoint. On a resume from day D everything after
 //! day D's `D` row is cut, so a stopped-and-resumed run writes the same bytes as an unbroken one.
+//! `WILD_THREADS=N` asks the minds on N threads (1 unless set), with the same results: for one valley on a machine with cores to spare.
 //! `WILD_STOP_DAY=<day>` stops (with a checkpoint) at that day, for testing resumes.
 use fv_wildlife::body::Intent;
 use fv_wildlife::brain::MindBrain;
@@ -52,6 +53,11 @@ use std::fs;
 use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// (Minds make and drop many small lists: with this a valley takes some 7 % less time.)
+#[cfg(not(target_family = "wasm"))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Game days between checkpoints.
 const MONTH_D: u32 = 30;
@@ -135,6 +141,7 @@ fn main() -> std::io::Result<()> {
     };
     let goal = (years * YEAR_D as f64).round() as u32;
     let end = std::env::var("WILD_STOP_DAY").ok().and_then(|v| v.parse().ok()).map_or(goal, |d: u32| d.min(goal));
+    b.threads = std::env::var("WILD_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     println!("animals: {}; winters: {:?}", b.differs(), s.sw.winter);
     let mut rec = Rec::open(&dir, &s)?;
     // On a fresh start the life log starts empty; on a resume it keeps only events before the

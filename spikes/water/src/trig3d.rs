@@ -236,7 +236,7 @@ impl Trigger {
         for j in 0..ny { for i in 0..nx - 1 { face(j * nx + i, j * nx + i + 1, &mut acc) } }
         for j in 0..ny - 1 { for i in 0..nx { face(j * nx + i, (j + 1) * nx + i, &mut acc) } }
         for &(cell, e, q) in &acc {
-            air.e[cell] += e;
+            air.e[cell] += e as i128;
             air.q[cell] += q;
             if e > 0 { self.books.heat += e as i128 }
             if q > 0 { self.books.vapour += q as i128 }

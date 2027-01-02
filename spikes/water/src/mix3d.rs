@@ -166,14 +166,15 @@ impl Mix {
         }}}
         // ---- scalars: e, q, qc ----
         let m = air.m.clone();
-        let fields: [Vec<i64>; 3] = [air.e.clone(), air.q.clone(), air.qc.clone()];
-        let mut d = [vec![0i64; n], vec![0i64; n], vec![0i64; n]];
+        let wide = |v: &[i64]| v.iter().map(|&x| x as i128).collect::<Vec<_>>();
+        let fields: [Vec<i128>; 3] = [air.e.clone(), wide(&air.q), wide(&air.qc)];
+        let mut d = [vec![0i128; n], vec![0i128; n], vec![0i128; n]];
         let nu = |k: i64, dist: i64, capped: &mut u64| -> i64 {
             let v = (k as i128 * dt as i128 * 1_000 / (dist as i128 * dist as i128)) as i64; // ppm
             if v > self.nu_max_ppm { *capped += 1; self.nu_max_ppm } else { v }
         };
         let mut capped = 0u64;
-        let face = |a: usize, b: usize, dist: i64, horiz: bool, d: &mut [Vec<i64>; 3], capped: &mut u64| {
+        let face = |a: usize, b: usize, dist: i64, horiz: bool, d: &mut [Vec<i128>; 3], capped: &mut u64| {
             let kk = if horiz { &khh } else { &kh };
             let k = (kk[a] + kk[b]) / 2;
             if k == 0 { return }
@@ -182,8 +183,8 @@ impl Mix {
             let mm = m[a].min(m[b]) as i128;
             for f in 0..3 {
                 let x = &fields[f];
-                let ds = x[a] as i128 * 1_000_000_000 / m[a] as i128 - x[b] as i128 * 1_000_000_000 / m[b] as i128;
-                let fl = (v as i128 * mm * ds / 1_000_000_000_000_000) as i64;
+                let ds = x[a] * 1_000_000_000 / m[a] as i128 - x[b] * 1_000_000_000 / m[b] as i128;
+                let fl = v as i128 * mm * ds / 1_000_000_000_000_000;
                 d[f][a] -= fl; d[f][b] += fl;
             }
         };
@@ -194,7 +195,7 @@ impl Mix {
             if y + 1 < ny { let b = air.ci(x, y + 1, z); if !sk(b) { face(a, b, air.dx, true, &mut d, &mut capped) } }
             if z + 1 < nz { let b = a + 1; if !sk(b) { face(a, b, air.zc[z + 1] - air.zc[z], false, &mut d, &mut capped) } }
         }}}
-        for i in 0..n { air.e[i] += d[0][i]; air.q[i] += d[1][i]; air.qc[i] += d[2][i] }
+        for i in 0..n { air.e[i] += d[0][i]; air.q[i] += d[1][i] as i64; air.qc[i] += d[2][i] as i64 }
         // ---- momentum ----
         if self.momentum { self.momentum(air, &km, &kmh, dt, &sk, &mut capped) }
         // ---- surface drag ----
@@ -219,15 +220,15 @@ impl Mix {
             let (k, kx) = ((km[a] + km[b]) / 2, (kmh[a] + kmh[b]) / 2);
             if k == 0 && kx == 0 { continue }
             let mut acc = 0i128;
-            let mut nb = |g: usize, dist: i64, ok: bool| { if ok { acc += nu(if dist == air.dx { kx } else { k }, dist, capped) * (u0[g] - u0[f]) as i128 } };
-            nb(air.ui(x - 1, y, z), air.dx, x > 1 && !sk(air.ci(x - 2, y, z)));
-            nb(air.ui(x + 1, y, z), air.dx, x + 1 < nx && !sk(air.ci(x + 1, y, z)));
+            let mut nb = |g: Option<usize>, dist: i64| { if let Some(g) = g { acc += nu(if dist == air.dx { kx } else { k }, dist, capped) * (u0[g] - u0[f]) as i128 } };
+            nb((x > 1 && !sk(air.ci(x - 2, y, z))).then(|| air.ui(x - 1, y, z)), air.dx);
+            nb((x + 1 < nx && !sk(air.ci(x + 1, y, z))).then(|| air.ui(x + 1, y, z)), air.dx);
             if ny > 1 {
-                nb(air.ui(x, y.wrapping_sub(1), z), air.dx, y > 0 && !sk(air.ci(x - 1, y - 1, z)) && !sk(air.ci(x, y - 1, z)));
-                nb(air.ui(x, y + 1, z), air.dx, y + 1 < ny && !sk(air.ci(x - 1, y + 1, z)) && !sk(air.ci(x, y + 1, z)));
+                nb((y > 0 && !sk(air.ci(x - 1, y - 1, z)) && !sk(air.ci(x, y - 1, z))).then(|| air.ui(x, y - 1, z)), air.dx);
+                nb((y + 1 < ny && !sk(air.ci(x - 1, y + 1, z)) && !sk(air.ci(x, y + 1, z))).then(|| air.ui(x, y + 1, z)), air.dx);
             }
-            if z > 0 { nb(f - 1, air.zc[z] - air.zc[z - 1], !sk(a - 1) && !sk(b - 1)) }
-            if z + 1 < nz { nb(f + 1, air.zc[z + 1] - air.zc[z], !sk(a + 1) && !sk(b + 1)) }
+            if z > 0 { nb((!sk(a - 1) && !sk(b - 1)).then(|| f - 1), air.zc[z] - air.zc[z - 1]) }
+            if z + 1 < nz { nb((!sk(a + 1) && !sk(b + 1)).then(|| f + 1), air.zc[z + 1] - air.zc[z]) }
             air.u[f] += (acc / 1_000_000) as i64;
         }}}
         if ny > 1 {
@@ -239,13 +240,13 @@ impl Mix {
                 let (k, kx) = ((km[a] + km[b]) / 2, (kmh[a] + kmh[b]) / 2);
                 if k == 0 && kx == 0 { continue }
                 let mut acc = 0i128;
-                let mut nb = |g: usize, dist: i64, ok: bool| { if ok { acc += nu(if dist == air.dx { kx } else { k }, dist, capped) * (v0[g] - v0[f]) as i128 } };
-                nb(air.vi(x, y - 1, z), air.dx, y > 1 && !sk(air.ci(x, y - 2, z)));
-                nb(air.vi(x, y + 1, z), air.dx, y + 1 < ny && !sk(air.ci(x, y + 1, z)));
-                nb(air.vi(x.wrapping_sub(1), y, z), air.dx, x > 0 && !sk(air.ci(x - 1, y - 1, z)) && !sk(air.ci(x - 1, y, z)));
-                nb(air.vi(x + 1, y, z), air.dx, x + 1 < nx && !sk(air.ci(x + 1, y - 1, z)) && !sk(air.ci(x + 1, y, z)));
-                if z > 0 { nb(f - 1, air.zc[z] - air.zc[z - 1], !sk(a - 1) && !sk(b - 1)) }
-                if z + 1 < nz { nb(f + 1, air.zc[z + 1] - air.zc[z], !sk(a + 1) && !sk(b + 1)) }
+                let mut nb = |g: Option<usize>, dist: i64| { if let Some(g) = g { acc += nu(if dist == air.dx { kx } else { k }, dist, capped) * (v0[g] - v0[f]) as i128 } };
+                nb((y > 1 && !sk(air.ci(x, y - 2, z))).then(|| air.vi(x, y - 1, z)), air.dx);
+                nb((y + 1 < ny && !sk(air.ci(x, y + 1, z))).then(|| air.vi(x, y + 1, z)), air.dx);
+                nb((x > 0 && !sk(air.ci(x - 1, y - 1, z)) && !sk(air.ci(x - 1, y, z))).then(|| air.vi(x - 1, y, z)), air.dx);
+                nb((x + 1 < nx && !sk(air.ci(x + 1, y - 1, z)) && !sk(air.ci(x + 1, y, z))).then(|| air.vi(x + 1, y, z)), air.dx);
+                if z > 0 { nb((!sk(a - 1) && !sk(b - 1)).then(|| f - 1), air.zc[z] - air.zc[z - 1]) }
+                if z + 1 < nz { nb((!sk(a + 1) && !sk(b + 1)).then(|| f + 1), air.zc[z + 1] - air.zc[z]) }
                 air.v[f] += (acc / 1_000_000) as i64;
             }}}
         }
@@ -257,14 +258,14 @@ impl Mix {
             let (k, kx) = ((km[a] + km[b]) / 2, (kmh[a] + kmh[b]) / 2);
             if k == 0 && kx == 0 { continue }
             let mut acc = 0i128;
-            let mut nb = |g: usize, dist: i64, ok: bool| { if ok { acc += nu(if dist == air.dx { kx } else { k }, dist, capped) * (w0[g] - w0[f]) as i128 } };
-            if z > 1 { nb(f - 1, air.dz[z - 1], !sk(a - 1)) }
-            if z + 1 < nz { nb(f + 1, air.dz[z], !sk(b + 1)) }
-            nb(air.wi(x.wrapping_sub(1), y, z), air.dx, x > 0 && !sk(air.ci(x - 1, y, z - 1)) && !sk(air.ci(x - 1, y, z)));
-            nb(air.wi(x + 1, y, z), air.dx, x + 1 < nx && !sk(air.ci(x + 1, y, z - 1)) && !sk(air.ci(x + 1, y, z)));
+            let mut nb = |g: Option<usize>, dist: i64| { if let Some(g) = g { acc += nu(if dist == air.dx { kx } else { k }, dist, capped) * (w0[g] - w0[f]) as i128 } };
+            if z > 1 { nb((!sk(a - 1)).then(|| f - 1), air.dz[z - 1]) }
+            if z + 1 < nz { nb((!sk(b + 1)).then(|| f + 1), air.dz[z]) }
+            nb((x > 0 && !sk(air.ci(x - 1, y, z - 1)) && !sk(air.ci(x - 1, y, z))).then(|| air.wi(x - 1, y, z)), air.dx);
+            nb((x + 1 < nx && !sk(air.ci(x + 1, y, z - 1)) && !sk(air.ci(x + 1, y, z))).then(|| air.wi(x + 1, y, z)), air.dx);
             if ny > 1 {
-                nb(air.wi(x, y.wrapping_sub(1), z), air.dx, y > 0 && !sk(air.ci(x, y - 1, z - 1)) && !sk(air.ci(x, y - 1, z)));
-                nb(air.wi(x, y + 1, z), air.dx, y + 1 < ny && !sk(air.ci(x, y + 1, z - 1)) && !sk(air.ci(x, y + 1, z)));
+                nb((y > 0 && !sk(air.ci(x, y - 1, z - 1)) && !sk(air.ci(x, y - 1, z))).then(|| air.wi(x, y - 1, z)), air.dx);
+                nb((y + 1 < ny && !sk(air.ci(x, y + 1, z - 1)) && !sk(air.ci(x, y + 1, z))).then(|| air.wi(x, y + 1, z)), air.dx);
             }
             air.w[f] += (acc / 1_000_000) as i64;
         }}}

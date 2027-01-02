@@ -55,7 +55,17 @@ struct Run {
     budget: BTreeMap<u32, [[u64; 8]; 4]>,
     /// Per calendar year: what foxes ate (mg dry, by `sim::NDIAG` class), from `E` rows.
     fox_ate: BTreeMap<u32, [i64; NDIAG]>,
+    /// Grown great tits' home ranges in the breeding season alone ([`SPRING`]), by year (ha, 95 % kernel).
+    spring_ha: BTreeMap<u32, Vec<f64>>,
 }
+
+/// **When great tits hold their territories, as days of the year:** April to June. The gate on their home range is a breeding territory's
+/// (design note §6); a year's fixes hold their winter wandering too.
+const SPRING: std::ops::Range<u32> = 90..181;
+/// **When last year's young great tits count as breeders:** 30 April, before the first of the year's broods hatch. The gate is in breeding pairs,
+/// and great tits breed at a year old. The census (`measure::CENSUS_DOY`, in early March) counts birds of 300 days and more (`Species::mature_d`), and
+/// all but the first hatched in May are under that by then: it leaves out most of last year's, who breed that spring.
+const BREEDERS_DOY: u32 = 119;
 
 /// The spells with none of species `sp` in the valley: (first day, days).
 fn absences(days: &[DayRow], sp: usize) -> Vec<(u32, u32)> {
@@ -121,9 +131,11 @@ fn read_run(dir: &Path) -> Result<Run, String> {
     let mut fox_ate: BTreeMap<u32, [i64; NDIAG]> = BTreeMap::new();
     // Tracks per (year, id, adult); closed at the end of each file (a year).
     let mut tracks: BTreeMap<(u32, u32, bool), (u8, Vec<(i32, i32)>)> = BTreeMap::new();
+    let mut spring_ha: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
     for (_, p) in files {
         let f = fs::File::open(&p).map_err(|e| e.to_string())?;
-        let mut year = 0u32;
+        let (mut year, mut doy) = (0u32, 0u32);
+        let mut spring: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();
         for line in std::io::BufReader::new(f).lines() {
             let line = line.map_err(|e| e.to_string())?;
             let mut it = line.split(',');
@@ -135,7 +147,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
                     for k in 0..4 { c[k] = [v[1 + 2 * k] as u32, v[2 + 2 * k] as u32]; }
                     let mut stats = [0u32; NSTAT];
                     for k in 0..NSTAT { stats[k] = v[12 + k] as u32; }
-                    year = v[0] as u32 / YEAR_D;
+                    (year, doy) = (v[0] as u32 / YEAR_D, v[0] as u32 % YEAR_D);
                     // (Runs from before 27 December 2026 lack these: 0, which is no value.)
                     let late = |k: usize| v.get(12 + NSTAT + k).map_or(0, |&g| g as i64);
                     days.push(DayRow { day: v[0] as u32, c, fox_g: late(0), prey_g: late(1), before: [v[9] as i64, v[10] as i64], animal_ticks: v[11], stats });
@@ -145,6 +157,8 @@ fn read_run(dir: &Path) -> Result<Run, String> {
                     if v.len() < 5 { continue; }
                     let t = tracks.entry((year, v[0] as u32, v[2] != 0)).or_insert_with(|| (v[1] as u8, vec![]));
                     t.1.push((v[3] as i32, v[4] as i32));
+                    // (An `F` row is of the day whose `D` row came before it.)
+                    if v[1] == TIT_I as i64 && v[2] != 0 && SPRING.contains(&doy) { spring.entry(v[0] as u32).or_default().push((v[3] as i32, v[4] as i32)); }
                 }
                 Some("E") => {
                     let v: Vec<i64> = it.map(|x| x.parse().unwrap_or(0)).collect();
@@ -163,6 +177,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
             }
         }
         close_tracks(&mut tracks, &mut ranges);
+        for f in spring.values().filter(|f| f.len() >= MIN_FIXES) { spring_ha.entry(year).or_default().push(kde95_area(f) / CM2_PER_HA); }
     }
     let mut cost = BTreeMap::new();
     for l in fs::read_to_string(dir.join("cost.csv")).unwrap_or_default().lines() {
@@ -173,7 +188,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
         e.0 += b - a; e.1 += f[2].parse::<f64>().unwrap_or(0.0); e.2 += f[3].parse::<u64>().unwrap_or(0);
     }
     let status = fs::read_to_string(dir.join("status.json")).unwrap_or_default();
-    Ok(Run { dir: dir.to_path_buf(), seed, size, areas, days, ranges, cost, run_wall_s: json_num(&status, "run_wall_s"), budget, fox_ate })
+    Ok(Run { dir: dir.to_path_buf(), seed, size, areas, days, ranges, cost, run_wall_s: json_num(&status, "run_wall_s"), budget, fox_ate, spring_ha })
 }
 
 impl Run {
@@ -282,6 +297,20 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
             let pc = |k: usize| format!("{:.0}", e[k] as f64 * 100.0 / all as f64);
             let _ = writeln!(md, "| year {} | {:.0} | {} | {} | {} | {} | {} | {} | {:.0} % | {top} | {} |", y + 1, all as f64 / 1e6, pc(2), pc(9), pc(6), pc(1), pc(4), pc(5), both * 100.0, if *y == 0 { "founding" } else if ok { "pass" } else { "**fail**" });
         }
+    }
+    // What two gates compare, shown another way too (never gated).
+    let _ = writeln!(md, "\nShown beside the gates, not gated: great tits' pairs per km² of wood and scrub as the census counts them (300 days old and more in early March), as all alive that day, and as grown on 30 April, when last year's young are; their home range from April to June alone, the season of the gate's breeding territory ({}–{} ha); and foxes' weight against their prey's at each census ({:.4}–{:.4}).\n", GATES[TIT_I as usize].home_range.0, GATES[TIT_I as usize].home_range.1, FOX_PREY_RATIO / 3., FOX_PREY_RATIO * 3.);
+    let _ = writeln!(md, "| Year | Tit pairs /km², census | all alive that day | grown on 30 April | Tit range, April to June, ha | n | Foxes, kg | Prey, kg | Foxes / prey |\n|---|---|---|---|---|---|---|---|---|");
+    for yr in &years {
+        let row = |doy: u32| run.days.iter().find(|r| r.day == yr.year * YEAR_D + doy);
+        let per_km2 = |n: u32| Some(n as f64 / 2. / run.areas.habitat_km2[TIT_I as usize].max(1e-12));
+        let (census, spring) = (row(CENSUS_DOY), row(BREEDERS_DOY));
+        let ha = run.spring_ha.get(&yr.year).cloned().unwrap_or_default();
+        let of = |r: Option<&DayRow>, all: bool| f(r.and_then(|r| { let c = r.c[TIT_I as usize]; per_km2(c[1] + if all { c[0] } else { 0 }) }));
+        // (No prey weighed: no census yet that year, or records older than the sum.)
+        let kg = |g: f64, places: usize| if yr.prey_g > 0. { format!("{:.places$}", g / 1000.) } else { "–".into() };
+        let _ = writeln!(md, "| {} | {} | {} | {} | {} | {} | {} | {} | {} |", yr.year + 1, of(census, false), of(census, true), of(spring, false), q(quartiles(&ha)), ha.len(),
+            kg(yr.fox_g, 1), kg(yr.prey_g, 0), f(Some(yr.fox_g / yr.prey_g).filter(|x| x.is_finite())));
     }
     // Time budgets and condition (from B rows, when recorded).
     if !run.budget.is_empty() {

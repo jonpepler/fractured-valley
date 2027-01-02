@@ -40,7 +40,7 @@ fn nothing_negative(n: &Nest, k: usize) {
 fn averaged_down(n: &Nest, k: usize) {
     for (ci, ch) in n.children_all() {
         assert_eq!(n.c.m[ci], ch.iter().map(|&i| n.f.m[i]).sum::<i64>(), "step {k}: air of covered cell {ci}");
-        assert_eq!(n.c.e[ci], ch.iter().map(|&i| n.f.e[i]).sum::<i64>(), "step {k}: energy of covered cell {ci}");
+        assert_eq!(n.c.e[ci], ch.iter().map(|&i| n.f.e[i]).sum::<i128>(), "step {k}: energy of covered cell {ci}");
         assert_eq!(n.c.q[ci], ch.iter().map(|&i| n.f.q[i]).sum::<i64>(), "step {k}: vapour of covered cell {ci}");
     }
 }

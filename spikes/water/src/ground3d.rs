@@ -250,10 +250,10 @@ impl Ground {
             if m_ev != 0 {
                 // The vapour's energy at the air's temperature (relative, without g·z, as WO9).
                 let v_rel = mo.vapour_energy(air, i, m_ev);
-                v_abs = v_rel as i128 + h_ref(m_ev) as i128;
+                v_abs = v_rel + h_ref(m_ev);
                 air.q[i] += m_ev;
                 air.e[i] += v_rel;
-                mo.books.from_surface_e += v_rel as i128;
+                mo.books.from_surface_e += v_rel;
                 mo.books.from_surface_m += m_ev as i128;
                 self.books.evap_m += m_ev as i128;
                 self.books.evap_e += v_abs;
@@ -265,7 +265,7 @@ impl Ground {
                     v_abs = 0; store_e = 0; // the deposit holds its own energy; no latent term on the slab
                 }
             }
-            air.e[i] += sens as i64;
+            air.e[i] += sens;
             mo.books.from_surface_e += sens;
             // The surface store takes the net: radiation − sensible − (vapour's enthalpy − what its water carried).
             let net = rad - sens - (v_abs - store_e);

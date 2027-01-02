@@ -267,10 +267,10 @@ impl Shower {
             let m = (from_open + from_soil) << sh; // µg
             let ev = if m > 0 { mo.vapour_energy(&self.air, i, m) } else { 0 };
             self.air.q[i] += m;
-            self.air.e[i] += h + ev;
+            self.air.e[i] += h as i128 + ev;
             self.books.sensible += h as i128;
-            self.books.evap_e_air += ev as i128;
-            mo.books.from_surface_e += (h + ev) as i128;
+            self.books.evap_e_air += ev;
+            mo.books.from_surface_e += h as i128 + ev;
             mo.books.from_surface_m += m as i128;
         }
         }
@@ -295,14 +295,14 @@ impl Shower {
             let u = tot >> sh;
             self.owed[c] = tot - (u << sh);
             if f >= 500 || self.frost.snow[c] > 0 {
-                self.frost.snow[c] += u; self.frost.snow_e[c] += e as i128;
+                self.frost.snow[c] += u; self.frost.snow_e[c] += e;
                 self.books.landed_snow_m += m as i128;
             } else {
-                self.grid.m[c] += u; self.water_e[c] += e as i128;
+                self.grid.m[c] += u; self.water_e[c] += e;
             }
             self.grid.books.rain += u as i128;
-            self.frost.books.precip_m += u as i128; self.frost.books.precip_e += e as i128;
-            self.books.landed_m += m as i128; self.books.landed_e += e as i128;
+            self.frost.books.precip_m += u as i128; self.frost.books.precip_e += e;
+            self.books.landed_m += m as i128; self.books.landed_e += e;
         }
         // ---- snowmelt and infiltration (WO10) ----
         if let Some(mut g) = self.ground.take() { g.below(&mut self.grid, &mut self.water_e, &mut self.frost, &mut self.soil, dt); self.ground = Some(g) }

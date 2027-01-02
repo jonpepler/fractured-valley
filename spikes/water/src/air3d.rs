@@ -8,11 +8,14 @@
 //!
 //! **State per cell (integers):**
 //! - `m`: dry air, µg. Moved only by integer face fluxes, so its book is
-//!   exact whatever the pressure solve did.
+//!   exact whatever the pressure solve did. An i64, so at most 9.2 million
+//!   tonnes a cell: a box of cells 4,096 m wide is within it, one of 4,915 m
+//!   isn't, and its sums overflow.
 //! - `e`: energy relative to one constant reference, `m·(c_p·T + g·z) −
 //!   m·s₀` with `s₀ = c_p·θ₀`, µJ. Because `s₀` is a single constant and the
-//!   air is booked exactly, `e`'s book is exact too, and it fits i64 for a
-//!   409.6 m cell (the absolute energy would not: brief 17 D6). For a dry
+//!   air is booked exactly, `e`'s book is exact too. It is an i128: i64 holds
+//!   a 409.6 m cell's (the absolute energy not even that: brief 17 D6), but not
+//!   a high cell's 1,638.4 m wide or more, 2.5·10¹⁹ µJ (WO31 bug 106). For a dry
 //!   adiabatic parcel `c_p·T + g·z` is conserved, so `e` is advected as is.
 //! - `q`: water vapour, µg, a passive tracer here (books exact).
 //!
@@ -80,7 +83,7 @@ pub struct Air {
     pub mg: Mg,
     pub m: Vec<i64>,
     pub m0: Vec<i64>,
-    pub e: Vec<i64>,
+    pub e: Vec<i128>,
     pub q: Vec<i64>,
     /// Cloud and precipitation (rain or snow), µg; carried like `q`.
     pub qc: Vec<i64>,
@@ -243,6 +246,11 @@ fn adv2_wide(lim: Limiter, a: i64, dt: i64, p: [i64; 5], k: [u8; 5], h: [i64; 4]
     a * dt * (fp - fm) * 2 / (1000 * Q * (h[1] + h[2]) as i128)
 }
 
+/// `v·amt/of`, rounded toward zero: the share of a cell's energy `v` that `amt` µg of its `of` µg
+/// of air carry. In two parts, as a wide cell's energy times its air is past 128 bits.
+#[inline]
+pub fn part(v: i128, amt: i64, of: i64) -> i128 { let of = of as i128; v / of * amt as i128 + v % of * amt as i128 / of }
+
 /// 24 levels to ~10 km: 120 m at the ground, ×1.1 a level, at most 800 m.
 pub fn stretched_levels() -> Vec<i64> {
     (0..24).map(|k| ((120_000.0 * 1.1f64.powi(k)).round() as i64).min(800_000)).collect()
@@ -292,12 +300,12 @@ impl Air {
             abase[k] = ((cp * theta(z) * pi + 9.81 * z / 1000.0 - cp * THETA0 as f64 / 1000.0) * 1000.0).round() as i64;
         }
         let mut m = vec![0i64; n];
-        let mut e = vec![0i64; n];
+        let mut e = vec![0i128; n];
         for c in 0..nx * ny { for k in 0..nz {
             let i = c * nz + k;
             if solid[i] { continue }
             m[i] = m0z[k];
-            e[i] = (m0z[k] as i128 * abase[k] as i128 / 1_000_000) as i64;
+            e[i] = m0z[k] as i128 * abase[k] as i128 / 1_000_000;
         }}
         let op = Op::build(nx, ny, dx, &dz, &solid, open);
         let mg = Mg::new(op.clone(), open);
@@ -328,18 +336,18 @@ impl Air {
     pub fn theta_mk(&self, i: usize) -> i64 {
         if self.m[i] == 0 { return 0 }
         let k = i % self.nz;
-        let s = (self.e[i] as i128 * 1_000_000 / self.m[i] as i128) as i64; // mJ/kg
+        let s = (self.e[i] * 1_000_000 / self.m[i] as i128) as i64; // mJ/kg
         ((s - self.abase[k]) as i128 * 1000 / self.cpi[k] as i128) as i64
     }
 
     /// Adds θ′ (mK) to a cell at constant air mass.
     pub fn add_theta(&mut self, i: usize, th_mk: i64) {
         let k = i % self.nz;
-        self.e[i] += (self.m[i] as i128 * (th_mk as i128 * self.cpi[k] as i128 / 1000) / 1_000_000) as i64;
+        self.e[i] += self.m[i] as i128 * (th_mk as i128 * self.cpi[k] as i128 / 1000) / 1_000_000;
     }
 
     pub fn total(&self) -> (i128, i128, i128) {
-        (self.m.iter().map(|&v| v as i128).sum(), self.e.iter().map(|&v| v as i128).sum(), self.q.iter().chain(&self.qc).chain(&self.qr).map(|&v| v as i128).sum())
+        (self.m.iter().map(|&v| v as i128).sum(), self.e.iter().sum(), self.q.iter().chain(&self.qc).chain(&self.qr).map(|&v| v as i128).sum())
     }
 
     /// The step allowed by the integer state: Courant ≤ 0.7, at most `dt_max`.
@@ -670,7 +678,7 @@ impl Air {
         // e/m plus a limited slope (MUSCL with the monotonised-central limiter, second order) when
         // `second_order`. Either way each face moves one integer of e, so
         // the books are exact. Water stays donor-cell (never negative).
-        let phi: Vec<i64> = (0..n).map(|i| if m_old[i] > 0 { (e_old[i] as i128 * 1_000_000 / m_old[i] as i128) as i64 } else { 0 }).collect();
+        let phi: Vec<i64> = (0..n).map(|i| if m_old[i] > 0 { (e_old[i] * 1_000_000 / m_old[i] as i128) as i64 } else { 0 }).collect();
         let so = self.second_order;
         let mv = |s: &mut Air, from: Option<usize>, to: Option<usize>, uu: Option<usize>, amt: i64, z: usize| {
             if amt == 0 { return }
@@ -685,24 +693,24 @@ impl Air {
                                 if a > 0 { m } else { -m }
                             };
                             let pf = phi[d] as i128 + slope as i128 * (m_old[d] - amt) as i128 / (2 * m_old[d] as i128);
-                            (amt as i128 * pf / 1_000_000) as i64
+                            amt as i128 * pf / 1_000_000
                         }
-                        _ => (e_old[d] as i128 * amt as i128 / m_old[d] as i128) as i64,
+                        _ => part(e_old[d], amt, m_old[d]),
                     };
                     let sh = |v: &[i64]| (v[d] as i128 * amt as i128 / m_old[d] as i128) as i64;
                     (de, sh(&q_old), sh(&qc_old), sh(&qr_old))
                 }
                 None => {
-                    let de = (amt as i128 * s.abase[z] as i128 / 1_000_000) as i64;
+                    let de = amt as i128 * s.abase[z] as i128 / 1_000_000;
                     let dq = (amt as i128 * s.qbase[z] as i128 / 1_000_000_000) as i64;
-                    s.books.m_in += amt as i128; s.books.e_in += de as i128; s.books.q_in += dq as i128;
+                    s.books.m_in += amt as i128; s.books.e_in += de; s.books.q_in += dq as i128;
                     (de, dq, 0, 0)
                 }
             };
             if let Some(d) = from { s.m[d] -= amt; s.e[d] -= de; s.q[d] -= dq; s.qc[d] -= dc; s.qr[d] -= dr }
             match to {
                 Some(r) => { s.m[r] += amt; s.e[r] += de; s.q[r] += dq; s.qc[r] += dc; s.qr[r] += dr }
-                None => { s.books.m_out += amt as i128; s.books.e_out += de as i128; s.books.q_out += (dq + dc + dr) as i128 }
+                None => { s.books.m_out += amt as i128; s.books.e_out += de; s.books.q_out += (dq + dc + dr) as i128 }
             }
         };
         let open_cell = |s: &Air, i: usize| if s.solid[i] { None } else { Some(i) };
@@ -740,8 +748,8 @@ impl Air {
             let acc = G_MM as i128 * ((th[a] + th[b]) / 2) as i128; // mm/s² × θ₀ (mK)
             let wk = f as i128 * acc / THETA0 as i128 * (self.zc[z] - self.zc[z - 1]) as i128 / 1_000_000_000;
             let half = wk / 2;
-            self.e[a] -= half as i64;
-            self.e[b] -= (wk - half) as i64;
+            self.e[a] -= half;
+            self.e[b] -= wk - half;
             self.books.work += wk;
         }}
         // ---- 7. velocities from the final fluxes ----
