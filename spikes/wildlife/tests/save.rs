@@ -230,6 +230,37 @@ fn a_run_saved_on_a_day_of_matings_births_and_deaths_resumes_exactly() {
     assert_eq!(r.state_hash(), s.state_hash(), "resumed sim differs");
     assert_eq!(save::minds_hash(&rb), save::minds_hash(&b), "resumed minds differ");
 }
+
+/// A whole valley, four days with births in each, saved and loaded nine times at odd hours: every copy carries on to the end of the next day as the
+/// valley itself does. (One of 26 such saves parted in January 2027, over a list remade on loading from birds alone.) Each night, `slow-tests.yml`.
+#[test]
+#[ignore = "a whole valley, about two minutes: each night (slow-tests.yml)"]
+fn a_valley_saved_over_and_over_through_days_of_births_carries_on_the_same() {
+    let (mut s, mut b) = fv_wildlife::drivers::gate_valley(5, 200, fv_wildlife::climate::Winter::Lyneham, MindBrain::new());
+    let (start, days, every) = (s.tick, 4, DAY * 10 / 24 - 53);
+    for (k, a) in s.animals.iter_mut().filter(|a| a.female).enumerate() { a.preg_n = 2; a.preg_due = start + DAY / 8 + k as u32 * (days * DAY) / 54; }
+    let (mut beside, mut saves, mut parted) = (vec![], 0, vec![]);
+    while s.tick < start + (days + 2) * DAY {
+        let t = s.tick - start;
+        if t > 0 && t < days * DAY && t % every == 0 {
+            let (r, rb) = save::load_run(&save::save_run(&s, &b)).expect("loads");
+            beside.push((t, r, rb)); saves += 1;
+        }
+        s.step(&mut b);
+        for (_, r, rb) in &mut beside { r.step(rb); }
+        if s.tick % DAY == 0 {
+            let h = (s.state_hash(), save::minds_hash(&b));
+            beside.retain(|(at, r, rb)| {
+                let same = (r.state_hash(), save::minds_hash(rb)) == h;
+                if !same { parted.push(*at); }
+                same && s.tick - start - at < DAY
+            });
+        }
+    }
+    eprintln!("{saves} saves, births {:?}, deaths {:?}", s.stats.births, s.stats.deaths);
+    assert!(saves >= 9 && s.stats.births.iter().all(|&n| n > 0), "{saves} saves, births {:?}", s.stats.births);
+    assert!(parted.is_empty(), "saves at ticks {parted:?} carried on differently");
+}
 fn minds_resume(seed: u64, trials: &[&str]) {
     let (total, at) = (20, 7);
     let t0 = std::time::Instant::now();

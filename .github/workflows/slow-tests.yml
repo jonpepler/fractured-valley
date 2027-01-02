@@ -11,6 +11,7 @@
 #     fixture, each that reads stepped two ticks; on 4 cores: small box ~2 min, generated world ~10 s,
 #     refined ~35 min, sleeping piece ~46 min; the 5.9 MB split world, ~450 h, is in checkpoint-sweep-split.yml)
 #   fv-wasm damage damage_for_an_hour   WO19 (an hour of damaged real saves, peer and local paths; 60 min)
+#   wildlife save     WO34 (a valley saved and loaded nine times on days of births; ~2 min)
 # nightly only: spikes/mind-lab
 name: slow-tests
 
@@ -58,6 +59,23 @@ jobs:
       - name: a starving man dries for an hour in a closed hut
         if: always()
         run: cargo test --release -p fv-body --test water -- --exact --ignored a_starving_man_dries_for_an_hour_in_a_closed_hut
+
+  # A whole valley of animals and their minds (spikes/wildlife), saved and loaded at odd hours on days of births.
+  wild-saves:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: spikes/wildlife
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/wildlife
+      - name: a valley saved over and over carries on the same
+        run: cargo test --release --test save -- --exact --ignored a_valley_saved_over_and_over_through_days_of_births_carries_on_the_same
 
   # Every byte of fv-core's checkpoint fuzz fixtures (the sampled sweep runs
   # on every push). Steps, not a matrix: check.mjs wants each name written out.
