@@ -985,10 +985,10 @@ struct Trans {
     modes: Vec<(f32, f32, f32, f32, f32)>,
 }
 
-/// The engine's gusts are drawn afresh every two seconds and hold their level
-/// between: played as they come, the wind switches loudness at once. Here
-/// the level follows over about a second (two easings of 0.4 s), rising and
-/// falling as gusts do. The events keep the engine's own numbers.
+/// The rumble at the ears follows its level over about a second (two easings of
+/// 0.4 s), rising and falling as gusts do. The events keep the engine's own numbers.
+/// A rustle doesn't: its gusts come eased already (`wind::Gusts`), and what else
+/// changes its level is the listener, who hears a zoom at once.
 #[derive(Clone, Copy, Default)]
 struct Gust { mid: f32, out: f32 }
 
@@ -1010,8 +1010,8 @@ pub struct Synth {
     banks: Vec<Bank>,
     cont: Vec<(u64, Cont)>,
     trans: Vec<Trans>,
-    /// The wind's level as played, for each of its kinds (see [`Gust`]).
-    gusts: [Gust; 2],
+    /// The rumble's level as played (see [`Gust`]).
+    gust: Gust,
     knocks: Vec<Knock>,
     singers: Vec<Singer>,
     snaps: Vec<Snap>,
@@ -1023,14 +1023,13 @@ pub struct Synth {
 impl Synth {
     pub fn new(sr: u32) -> Synth {
         let banks = (0..3).map(|k| Bank::new(sr as f32, 0x5eed_0000 + k as u64 * 977)).collect();
-        Synth { sr, banks, cont: Vec::new(), trans: Vec::new(), gusts: [Gust::default(); 2], knocks: Vec::new(), singers: Vec::new(), snaps: Vec::new(), flaps: Vec::new(), rooms: Default::default(), volume: 1.0 }
+        Synth { sr, banks, cont: Vec::new(), trans: Vec::new(), gust: Gust::default(), knocks: Vec::new(), singers: Vec::new(), snaps: Vec::new(), flaps: Vec::new(), rooms: Default::default(), volume: 1.0 }
     }
 
     /// Feed one tick's heard events; then render the tick's samples.
     pub fn tick(&mut self, heard: &[Heard]) {
         for (_, v) in self.cont.iter_mut() { v.target = [0.0; BANDS]; v.quiet += 1 }
-        let wind = |k: Kind| heard.iter().filter(|h| h.kind == k).map(|h| h.total() as f32).sum::<f32>();
-        let (open, veg) = (self.gusts[0].tick(wind(Kind::WindOpen)), self.gusts[1].tick(wind(Kind::WindVeg)));
+        let open = self.gust.tick(heard.iter().filter(|h| h.kind == Kind::WindOpen).map(|h| h.total() as f32).sum());
         for v in self.singers.iter_mut() { v.quiet += 1 }
         for h in heard {
             if h.kind.transient() { self.spawn(h); continue }
@@ -1048,7 +1047,7 @@ impl Synth {
                 continue;
             }
             let sent = send(&mut self.rooms, h.around, self.sr as f32);
-            let level = match h.kind { Kind::WindOpen => open, Kind::WindVeg => veg, _ => 1.0 };
+            let level = if h.kind == Kind::WindOpen { open } else { 1.0 };
             let key = cont_key(h);
             let pan = pan_of(h.towards);
             let v = match self.cont.iter_mut().find(|(k, _)| *k == key) {

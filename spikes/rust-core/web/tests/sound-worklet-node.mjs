@@ -202,6 +202,17 @@ const steps = levels.slice(25).map((v, i, a) => i ? v - a[i - 1] : 0)
 check(Math.max(...steps) < 5 && levels.at(-1) - levels[35] > 8, `a gust swells (largest rise in 0.1 s ${Math.max(...steps).toFixed(1)} dB of ${(levels.at(-1) - levels[35]).toFixed(1)})`)
 pause(400)
 
+// 10b. A zoom is heard at once: what the ears' move takes off a rustle is gone within
+// a fifth of a second. (Eased as a gust is, half was still there after 0.7 s.)
+const rustling = (from, n, i) => {
+  const power = []
+  for (let t = 0; t < n; t++) { feed(packet(from + t, [{ kind: 3, bands: [0, 0, 0, i / 2, i / 2, 0, 0, 0] }])); power.push(renderBlocks(19).l ** 2) }
+  return 10 * Math.log10(power.slice(4).reduce((a, v) => a + v, 0) / (n - 4))
+}
+const close = rustling(1000, 60, 1e6), wide = rustling(1060, 14, 1e4) // 20 dB less
+check(close - wide > 15, `a zoom is heard at once (a rustle falls ${(close - wide).toFixed(1)} dB of 20)`)
+pause(400)
+
 // 11. A slow world (a tick every 0.25 to 0.6 s) is heard without dropping out.
 let quietest = Infinity
 for (let t = 0; t < 40; t++) {

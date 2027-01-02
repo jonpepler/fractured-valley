@@ -104,9 +104,9 @@ class Bank {
 const panGains = p => { const t = (p + 1) * Math.PI / 4; return [Math.cos(t), Math.sin(t)] }
 const soft = x => Math.abs(x) <= 0.8 ? x : Math.sign(x) * (0.8 + 0.2 * (1 - Math.exp(-5 * (Math.abs(x) - 0.8))))
 
-// The engine's gusts are drawn afresh every two seconds and hold their level
-// between; here the level follows over about a second (two easings of 0.4 s),
-// as synth.rs `Gust` does.
+// The rumble at the ears follows its level over about a second (two easings of
+// 0.4 s), as synth.rs `Gust` does. A rustle doesn't: its gusts come eased already,
+// and what else changes its level is the listener, who hears a zoom at once.
 const GUST_EASE = 0.1175
 class Gust {
   constructor() { this.mid = 0; this.out = 0 }
@@ -851,7 +851,7 @@ class Processor extends AudioWorkletProcessor {
     this.trans.length = 0; this.knocks.length = 0; this.snaps.length = 0; this.singers.length = 0
     for (const f of this.flaps) f.left = 0
     this.hush()
-    this.cont.clear(); this.gusts = [new Gust(), new Gust()]; this.clock = new Clock()
+    this.cont.clear(); this.gust = new Gust(); this.clock = new Clock()
   }
 
   /// Play a little of everything into nowhere. The browser compiles this code
@@ -920,7 +920,7 @@ class Processor extends AudioWorkletProcessor {
     this.volume = 1 // as asked
     this.playing = 1 // as played: follows over 10 ms, so a change doesn't click
     this.quiet = true // the last block was silent
-    this.gusts = [new Gust(), new Gust()]
+    this.gust = new Gust()
     this.paused = false
     this.busy = false
     this.asked = 1 // the speed the player chose
@@ -1083,8 +1083,8 @@ class Processor extends AudioWorkletProcessor {
   /// What goes on in a tick (or in the last of `n` played as one).
   tick(voices, n = 1) {
     for (const v of this.cont.values()) { v.target.fill(0); v.quiet++ }
-    let open = 1, veg = 1
-    for (let k = 0; k < Math.min(n, 40); k++) { open = this.gusts[0].tick(totalOf(voices, WIND_OPEN)); veg = this.gusts[1].tick(totalOf(voices, WIND_VEG)) }
+    let open = 1
+    for (let k = 0; k < Math.min(n, 40); k++) open = this.gust.tick(totalOf(voices, WIND_OPEN))
     for (const h of voices) {
       if (h.sung) {
         const pan = this.panOf(h)
@@ -1096,7 +1096,7 @@ class Processor extends AudioWorkletProcessor {
         if (!h.sung.over) { v.gainT = h.sung.near; v.panT = pan; v.from = h; this.aim(v.goes, h); v.loud = Math.max(0.8 * v.loud, h.bands.reduce((a, b) => a + b, 0)) }
         continue
       }
-      const level = h.kind === WIND_OPEN ? open : h.kind === WIND_VEG ? veg : 1
+      const level = h.kind === WIND_OPEN ? open : 1
       const key = `${h.kind},${h.material},${h.diffuse ? 1 : 0},${h.dx >> 3},${h.dy >> 3},${h.dz >> 3}`
       let v = this.cont.get(key)
       const pan = this.panOf(h)
