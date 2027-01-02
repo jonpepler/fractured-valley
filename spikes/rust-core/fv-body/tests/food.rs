@@ -4,7 +4,7 @@
 mod common;
 use common::DM;
 use fv_body::body::*;
-use fv_body::food::{worth, Month, JUNE, LEAF_BY_MONTH};
+use fv_body::food::{worth, Day, LEAF_BY_MONTH, MID_JUNE};
 use fv_body::units::*;
 use fv_body::*;
 use fv_core::cell::{Cell, CHAR, VOLATILE};
@@ -115,8 +115,8 @@ fn what_is_not_food_is_refused() {
     b.step(&mut sim);
     for name in ["wood", "kindling", "soil", "moss", "stone", "remains", "bone", "old fat"] {
         let Some(at) = sim.world.subs.iter().position(|s| s.name == name) else { panic!("no {name}") };
-        assert_eq!(worth(&Build::PERSON, &sim.world.subs[at], JUNE), None, "{name}");
-        assert_eq!(worth(&Build::DEER, &sim.world.subs[at], JUNE), None, "{name}");
+        assert_eq!(worth(&Build::PERSON, &sim.world.subs[at], MID_JUNE), None, "{name}");
+        assert_eq!(worth(&Build::DEER, &sim.world.subs[at], MID_JUNE), None, "{name}");
         b.list[0].hands[0] = Some(piece(&sim, name, 5_000_000));
         assert_eq!(b.act(1, Act::Eat { hand: 0 }, &mut sim), Some(Outcome::Refused), "{name}");
         assert!(b.list[0].hands[0].is_some() && b.list[0].stomach_mass == 0);
@@ -124,8 +124,12 @@ fn what_is_not_food_is_refused() {
     // Meat is food to a person and not to a roe; a roe gets less of grass in winter.
     let sub = |n: &str| &sim.world.subs[id(&sim, n) as usize];
     assert_eq!((worth(&Build::PERSON, sub("flesh"), 0), worth(&Build::DEER, sub("flesh"), 0)), (Some(950), None));
-    for m in 0..12 { assert_eq!(worth(&Build::DEER, sub("grass"), m), Some(LEAF_BY_MONTH[m as usize])) }
-    assert!(Month::default().0 == JUNE && LEAF_BY_MONTH[0] < LEAF_BY_MONTH[JUNE as usize]);
+    let grass = |day: i64| worth(&Build::DEER, sub("grass"), day.rem_euclid(365) as u16).unwrap();
+    // (The day nearest each month's middle is up to half a day off it.)
+    for m in 0..12 { assert!((grass((365 + 730 * m + 12) / 24) - LEAF_BY_MONTH[m as usize]).abs() <= 2, "month {m}") }
+    assert_eq!((Day::default().0, grass(MID_JUNE as i64)), (MID_JUNE, LEAF_BY_MONTH[5]));
+    // No month begins with a jump, the new year's neither: at most the 100 ‰ from one middle to the next, over 30 days.
+    for day in 0..365 { assert!((grass(day) - grass(day - 1)).abs() <= 4, "day {day}") }
 }
 
 /// Lives `days` eating all it can of `name`: a person from the hand, its next piece there

@@ -32,22 +32,33 @@ use fv_core::substance::Substance;
 /// Grass and leaves to a roe, ‰, January to December: `wildlife`'s `ROE_DIGEST_PM` \[R\].
 pub const LEAF_BY_MONTH: [i64; 12] = [500, 500, 600, 610, 610, 600, 600, 600, 540, 540, 540, 500];
 
-/// The month bodies digest by until somebody who knows the date sets it: June.
-pub const JUNE: u8 = 5;
+/// What a table of months holds on day `day` of the year (0 to 364): each month's own number in
+/// its middle, and straight from one middle to the next, so nothing is worth a fifth less from
+/// one midnight to the next. Months are twelfths of a year, as `wildlife`'s are. (Near a peak or
+/// a dip a month's mean is then a little off its number.)
+pub fn by_day(day: u16, of: impl Fn(usize) -> i64) -> i64 {
+    // In 24ths of a day: a year is 8,760, a month 730, and the middle of January is at 365.
+    let at = day as i64 % 365 * 24 + 365;
+    let (k, f) = ((at / 730) as usize, at % 730);
+    (of((k + 11) % 12) * (730 - f) + of(k % 12) * f) / 730
+}
 
-/// The month, 0 to 11 ([`crate::Bodies::month`]): set by the caller before each step if
+/// The day bodies digest by until somebody who knows the date sets it: the middle of June.
+pub const MID_JUNE: u16 = 167;
+
+/// The day of the year, 0 to 364 ([`crate::Bodies::day`]): set by the caller before each step if
 /// it knows the date. It is given, not kept: no part of the digest or of a save.
 #[derive(Copy, Clone, Debug)]
-pub struct Month(pub u8);
-impl Default for Month { fn default() -> Month { Month(JUNE) } }
-impl PartialEq for Month { fn eq(&self, _: &Month) -> bool { true } }
-impl Eq for Month {}
-impl std::hash::Hash for Month { fn hash<H: std::hash::Hasher>(&self, _: &mut H) {} }
+pub struct Day(pub u16);
+impl Default for Day { fn default() -> Day { Day(MID_JUNE) } }
+impl PartialEq for Day { fn eq(&self, _: &Day) -> bool { true } }
+impl Eq for Day {}
+impl std::hash::Hash for Day { fn hash<H: std::hash::Hasher>(&self, _: &mut H) {} }
 
-/// What of `food` a body of this build digests in `month`, ‰. `None`: not food to it.
-pub fn worth(build: &Build, food: &Substance, month: u8) -> Option<i64> {
+/// What of `food` a body of this build digests on day `day` of the year, ‰. `None`: not food to it.
+pub fn worth(build: &Build, food: &Substance, day: u16) -> Option<i64> {
     if food.volatile_chemical.0 <= 0 || food.nuclear.0 != 0 { return None }
-    let leaf = LEAF_BY_MONTH[month as usize % 12];
+    let leaf = by_day(day, |m| LEAF_BY_MONTH[m]);
     //               a person, a roe
     let (person, roe) = match food.name {
         "grass" | "leaves" => (Some(150), Some(leaf)), // [U], [R]

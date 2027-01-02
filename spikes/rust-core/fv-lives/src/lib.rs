@@ -40,8 +40,6 @@ impl Date {
         let secs = self.second_of_day as u64 + t / 20;
         (((self.day_of_year as u64 + secs / 86_400) % 365) as u32, (secs % 86_400) as u32)
     }
-    /// The month then, 0 to 11.
-    pub fn month(&self, t: u64) -> usize { fv_wildlife::world::month_of(self.at(t).0) as usize }
 }
 
 /// Every life, and what of the ground has been read for them.
@@ -74,9 +72,9 @@ impl Lives {
     /// A mind goes when its body does.
     pub fn bury(&mut self, bodies: &Bodies) { self.list.retain(|l| bodies.list.iter().any(|b| b.id == l.id)) }
 
-    /// Tells the bodies what month it is at world tick `t`, which they don't save: also
+    /// Tells the bodies what day it is at world tick `t`, which they don't save: also
     /// once after a load, before their next step.
-    pub fn tell(&self, t: u64, bodies: &mut Bodies) { bodies.month.0 = self.date.month(t) as u8 }
+    pub fn tell(&self, t: u64, bodies: &mut Bodies) { bodies.day.0 = self.date.at(t).0 as u16 }
 
     /// One tick, after the bodies' own: `done` is what [`Bodies::step`] gave.
     pub fn step(&mut self, sim: &mut Sim, bodies: &mut Bodies, done: &[(u64, Outcome)]) {

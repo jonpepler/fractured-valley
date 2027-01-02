@@ -802,7 +802,7 @@ impl Sandbox {
     fn bury(&mut self) {
         let (Some(l), Some(b)) = (self.lives.as_mut(), self.bodies.as_mut()) else { return };
         l.bury(b);
-        if l.list.is_empty() { self.lives = None; b.month = Default::default() }
+        if l.list.is_empty() { self.lives = None; b.day = Default::default() }
     }
     /// The people, to set up a run or a test outside the browser.
     #[cfg(feature = "bodies")]

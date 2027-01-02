@@ -133,7 +133,7 @@ pub fn start(b: &mut Body, c: [i64; 3], want: i64, sim: &Sim) -> Option<Outcome>
 }
 
 /// One tick of grazing.
-pub fn step(b: &mut Body, mut g: Grazing, sim: &mut Sim, month: u8) -> Option<Outcome> {
+pub fn step(b: &mut Body, mut g: Grazing, sim: &mut Sim, day: u16) -> Option<Outcome> {
     g.t += 1;
     match g.stage {
         Stage::Down => if g.t >= HEAD_TICKS { (g.stage, g.t) = (Stage::Drink, 0) },
@@ -142,7 +142,7 @@ pub fn step(b: &mut Body, mut g: Grazing, sim: &mut Sim, month: u8) -> Option<Ou
             let full = mouthful(b);
             let mut had = 0;
             loop {
-                let some = bite(b, &mut g, full - had, sim, month);
+                let some = bite(b, &mut g, full - had, sim, day);
                 had += some;
                 if had + GRAIN >= full || g.dry + GRAIN >= g.want || leaf(sim, g.cell) > 0 { break }
                 let Some(c) = drink::beside(b, g.cell, &|c| leaf(sim, c) > 0) else { break };
@@ -166,11 +166,11 @@ pub fn stop(b: &Body) -> Option<Outcome> {
 }
 
 /// Up to `most` µg of dry matter from the cell into the stomach, exact: µg.
-fn bite(b: &mut Body, g: &mut Grazing, most: i64, sim: &mut Sim, month: u8) -> i64 {
+fn bite(b: &mut Body, g: &mut Grazing, most: i64, sim: &mut Sim, day: u16) -> i64 {
     let there = leaf(sim, g.cell);
     if there == 0 { return 0 }
     let c: Cell = *sim.world.get(g.cell[0] as usize, g.cell[1] as usize, g.cell[2] as usize);
-    let Some(worth) = crate::food::worth(&b.build, &sim.world.subs[c.substance as usize], month) else { return 0 };
+    let Some(worth) = crate::food::worth(&b.build, &sim.world.subs[c.substance as usize], day) else { return 0 };
     let dry = c.solid_mass().0;
     let room = (drink::stomach_max(b) - b.stomach_mass).max(0);
     let m = most.min(g.want - g.dry).min(there).min((room as i128 * dry as i128 / (dry + c.water.0) as i128) as i64);

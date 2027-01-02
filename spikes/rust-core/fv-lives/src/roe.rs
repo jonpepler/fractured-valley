@@ -192,7 +192,7 @@ impl Roe {
     /// What her body tells her mind.
     fn sense(&self, b: &Body, sim: &Sim, g: &Grass, date: Date) -> Sense {
         let (now, sp) = (sim.world.tick, &ALL[ROE_I as usize]);
-        let ((doy, second), month) = (date.at(now), date.month(now));
+        let (doy, second) = date.at(now);
         let here = [b.pos[0].div_euclid(CELL * TILE * PATCH), b.pos[1].div_euclid(CELL * TILE * PATCH)];
         let fat = (b.store / Q_PER_UJ / FAT_UJ_PER_UG as i128) as i64;
         let gut = b.stomach_mass * 1000 / fv_body::drink::stomach_max(b);
@@ -201,7 +201,9 @@ impl Roe {
         let debt = (self.awake as i64 * 1000 / brain::SLEEP_DEBT_FULL as i64).min(1000) as i32;
         let body = ml::Body { x: here[0] as i32, y: here[1] as i32, hunger, pain: b.harm as i32, asleep: false, drowsy: brain::drowsy_at(ROE_I, doy, second / 15), hunger2: 0, rh: [0; 3], debt, lying: false };
         // (Worth a tick of eating `mg` a tile; and a full bite's, for what she got.)
-        let worth = |mg: i64| brain::food_worth(ROE_I, GRASS_FK, mg, brain::diet_weights(ROE_I, 0)[GRASS_FK], Habitat::Meadow, month);
+        // (Her table goes by months. Read by the month, grass lost 22 % of its worth at midnight on
+        // 1 July and she waited 41 hours for June's. Until `wildlife`'s own tables slide.)
+        let worth = |mg: i64| fv_body::food::by_day(doy as u16, |month| brain::food_worth(ROE_I, GRASS_FK, mg, brain::diet_weights(ROE_I, 0)[GRASS_FK], Habitat::Meadow, month));
         let weight = (worth(i64::MAX / 1_000_000) + 999) / 1000;
         let one = brain::RATE_ONE;
         // The patch she is on, and the best four others in sight.

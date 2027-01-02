@@ -9,7 +9,7 @@ use fv_body::graze::{leaf, mouthful, CROP, LEAVES_PERMILLE, LOAD};
 use fv_body::units::*;
 use fv_body::*;
 /// What it digests of grass in June, ‰.
-const WORTH: i64 = fv_body::food::LEAF_BY_MONTH[fv_body::food::JUNE as usize];
+const WORTH: i64 = fv_body::food::LEAF_BY_MONTH[5];
 use fv_core::cell::{Cell, CHAR, VOLATILE};
 use fv_core::rad::Sky;
 use fv_core::scene::{bond_all, natural_bonds};

@@ -370,21 +370,21 @@ pub fn stop_take(b: &Body) -> Option<Outcome> {
 
 /// Start eating what `hand` holds. Refused if not standing, the hand is
 /// empty, or what it holds isn't food.
-pub fn start(b: &mut Body, hand: usize, subs: &[Substance], month: u8) -> Option<Outcome> {
+pub fn start(b: &mut Body, hand: usize, subs: &[Substance], day: u16) -> Option<Outcome> {
     if b.mode != Mode::Stand || hand > 1 { return Some(Outcome::Refused) }
     let Some(h) = b.hands[hand] else { return Some(Outcome::Refused) };
-    if crate::food::worth(&b.build, &subs[h.substance as usize], month).is_none() || b.stomach_mass >= STOMACH_MAX { return Some(Outcome::Refused) }
+    if crate::food::worth(&b.build, &subs[h.substance as usize], day).is_none() || b.stomach_mass >= STOMACH_MAX { return Some(Outcome::Refused) }
     b.mode = Mode::Eat(Eating::new(hand));
     None
 }
 
 /// One tick of eating. `Ate` once the hand is empty (or the stomach full)
 /// and the last bite is swallowed.
-pub fn step(b: &mut Body, mut e: Eating, subs: &[Substance], month: u8) -> Option<Outcome> {
+pub fn step(b: &mut Body, mut e: Eating, subs: &[Substance], day: u16) -> Option<Outcome> {
     if b.hands[e.hand].is_none() && e.bites == 0 { b.mode = Mode::Stand; return Some(Outcome::Refused) }
     e.tick += 1;
     if e.tick == BITE_AT {
-        if b.stomach_mass < STOMACH_MAX { bite(b, &mut e, subs, month) }
+        if b.stomach_mass < STOMACH_MAX { bite(b, &mut e, subs, day) }
         if e.mouth_mass == 0 {
             // Nothing bitten (the stomach is full): done.
             b.mode = Mode::Stand;
@@ -430,11 +430,11 @@ pub fn stop(b: &mut Body) -> Option<Outcome> {
 
 /// One bite: hand → mouth (mass, food energy, and its warmth brought to
 /// 37 °C with the body's heat). Exact, inside the body.
-fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance], month: u8) {
+fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance], day: u16) {
     let Some(mut h) = b.hands[e.hand] else { return };
     let s = &subs[h.substance as usize];
     // (`start` has refused what isn't food.)
-    let Some(worth) = crate::food::worth(&b.build, s, month) else { return };
+    let Some(worth) = crate::food::worth(&b.build, s, day) else { return };
     let m = h.mass();
     if m <= 0 { b.hands[e.hand] = None; return }
     let (num, den) = (BITE.min(m) as i128, m as i128);
